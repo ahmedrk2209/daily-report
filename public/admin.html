@@ -41,6 +41,12 @@ button.d{background:none;color:var(--red);padding:4px 8px}
     <p><button id="save">Save user</button></p>
     <div id="e" role="alert"></div>
   </section>
+  <section>
+    <h2>Telegram notifications</h2>
+    <p class="hint">A message is sent to your Telegram group every time someone submits a report.</p>
+    <p><button id="tg">Send a test message</button></p>
+    <div id="tgr" role="status"></div>
+  </section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -64,6 +70,13 @@ $('save').onclick=async()=>{
   $('e').textContent='';
   const r=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:$('id').value,name:$('nm').value,role:$('rl').value,password:$('pw').value})});
   if(r.ok){$('id').value=$('nm').value=$('pw').value='';load()}else{$('e').textContent=(await r.json()).error||'Could not save'}
+};
+$('tg').onclick=async()=>{
+  $('tgr').textContent='Sending...';
+  try{
+    const j=await (await fetch('/api/notify-test',{method:'POST'})).json();
+    $('tgr').textContent=j.ok?'Sent. Check your Telegram group.':(j.error==='not_configured'?'Not set up yet: add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Cloudflare (see the setup steps).':'Telegram refused the message. Check that the token is right, the bot is in the group, and the group id starts with a minus sign.');
+  }catch(e){$('tgr').textContent='Could not reach the server.'}
 };
 load();
 </script>

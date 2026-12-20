@@ -5,6 +5,16 @@
 <title>Daily Work Report</title>
 <meta name="claude:search" content="A shared daily work report form with fixed sections: parameters, samples, action taken, maintenance, following up and calculations. Team members pick a date and type the day's values into tables, and everyone sees the same saved report. Looks like a clean lab or plant logbook.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0b1f3a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Daily Report">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png" type="image/png">
+<script>if('serviceWorker' in navigator)addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){})})</script>
+
 <script src="/shim.js"></script>
 <script src="/xlsx.full.min.js"></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap">
@@ -84,6 +94,9 @@ tr.carried td:first-child{box-shadow:inset 4px 0 0 var(--warn)}
 @media print{#trends,#export,#search{display:none}}
 #lockmsg{margin:14px;padding:10px 16px;border-radius:4px;border:1px solid var(--red);color:var(--red);font-weight:700}
 #lockmsg:empty{display:none}
+#submsg{margin:14px;padding:10px 16px;border-radius:4px;border:1px solid var(--ok);color:var(--ok);font-weight:700}
+#submsg:empty{display:none}
+#submsg.closed{border-color:var(--red);color:var(--red)}
 td input:disabled,td textarea:disabled{-webkit-text-fill-color:var(--ink);opacity:1;background:var(--fixed);cursor:not-allowed}
 td select:disabled{opacity:1;background:var(--fixed);cursor:not-allowed}
 body.ro .del,body.ro .add,body.ro #samples .addbar,body.ro #photos .addbar{display:none}
@@ -107,12 +120,14 @@ button.hit b{display:block;color:var(--navy)}
     <button id="next" title="Next day">&rarr;</button>
     <button id="today">Today</button>
     <button id="lock" disabled>Lock day</button>
+    <button id="submitBtn" disabled>Submit report</button>
     <span id="st"></span>
     <span id="prog"></span>
   </div>
 <i id="pfill"></i></header>
 <div id="msg"></div>
 <div id="lockmsg"></div>
+<div id="submsg"></div>
 <main id="main"></main>
 
 <script>
@@ -312,10 +327,10 @@ function unsubscribe(){subs.forEach(f=>{try{f()}catch(e){}});subs=[]}
 
 function load(date){
   SECTIONS.forEach(sec=>{if(dirty[sec.id]){clearTimeout(timers[sec.id]);save(sec)}});
-  unsubscribe();resetPhotos();current=date;dateEl.value=date;note('');setLong(date);lockState=null;ro=false;document.body.classList.remove('ro');applyLock();
+  unsubscribe();resetPhotos();current=date;dateEl.value=date;note('');setLong(date);lockState=null;submitState=null;subArmed=false;ro=false;document.body.classList.remove('ro');applyLock();
   SECTIONS.forEach(sec=>{rows[sec.id]=init(sec);dirty[sec.id]=false;renderSec(sec)});
   if(!db){setStatus('Offline');return}
-  setStatus('Loading…');subscribePhotos();subscribeLock();
+  setStatus('Loading…');subscribePhotos();subscribeLock();subscribeSubmit();
   const timeout=setTimeout(()=>setStatus('Slow to load…'),10000);
   SECTIONS.forEach(sec=>{
     const unsub=db.doc(path(sec)).onSnapshot(snap=>{
@@ -648,7 +663,8 @@ async function runSearch(q,out,btn){
     out.appendChild(b);
   });
 }
-let ro=false,lockState=null,myId=null,isAdmin=false,userApi=null;
+let ro=false,lockState=null,myId=null,isAdmin=false,userApi=null,submitState=null,subArmed=false;
+const nameCache={};
 function lockPath(){return 'reports/'+current+'/meta/lock'}
 function subscribeLock(){
   if(!db)return;
@@ -658,24 +674,83 @@ function subscribeLock(){
     lockState=snap.exists?snap.data():null;applyLock();
   },()=>{}));
 }
+function subscribeSubmit(){
+  if(!db)return;
+  const date=current;
+  subs.push(db.doc('reports/'+date+'/meta/submit').onSnapshot(snap=>{
+    if(current!==date)return;
+    submitState=snap.exists?snap.data():null;applyLock();
+  },()=>{}));
+}
 async function applyLock(){
-  const btn=document.getElementById('lock'),bn=document.getElementById('lockmsg');
+  const btn=document.getElementById('lock'),bn=document.getElementById('lockmsg'),sb=document.getElementById('submitBtn'),sm=document.getElementById('submsg');
   if(!btn)return;
-  const locked=!!(lockState&&lockState.locked),mine=locked&&!!myId&&lockState.owner===myId,nro=locked&&!mine;
-  let name='another member';
-  if(nro&&userApi){try{const ps=await userApi.profiles([lockState.owner]);name=(ps[lockState.owner]&&ps[lockState.owner].name)||name}catch(e){}}
+  const locked=!!(lockState&&lockState.locked),mine=locked&&!!myId&&lockState.owner===myId,lro=locked&&!mine;
+  const sub=submitState;
+  let sleft=0,smine=false,sro=false;
+  if(sub){sleft=sub.at+86400000-Date.now();smine=!!myId&&sub.by===myId;sro=!isAdmin&&(sleft<=0||!smine)}
+  const nro=lro||sro;
+  const need=[];
+  if(lro&&!nameCache[lockState.owner])need.push(lockState.owner);
+  if(sub&&!nameCache[sub.by])need.push(sub.by);
+  if(need.length&&userApi){try{const ps=await userApi.profiles(need);need.forEach(i=>{if(ps[i])nameCache[i]=ps[i].name})}catch(e){}}
+  const lname=(lro&&nameCache[lockState.owner])||'another member',sname=(sub&&nameCache[sub.by])||(sub&&sub.name)||'a colleague';
   btn.disabled=false;
-  if(!locked){btn.textContent='\uD83D\uDD13 Lock day';btn.title='Only you will be able to edit this day until you unlock it';btn.disabled=!(db&&myId)}
+  if(!locked){btn.textContent='\uD83D\uDD13 Lock day';btn.title='Only you will be able to edit this day until you unlock it';btn.disabled=!(db&&myId)||sro}
   else if(mine){btn.textContent='\uD83D\uDD12 Locked by you \u2014 click to unlock'}
-  else if(isAdmin){btn.textContent='\uD83D\uDD12 Locked by '+name+' \u2014 unlock (admin)'}
-  else{btn.textContent='\uD83D\uDD12 Locked by '+name;btn.disabled=true}
-  bn.textContent=nro?('\uD83D\uDD12 This day is locked by '+name+'. You can read it, but not edit it.'):'';
+  else if(isAdmin){btn.textContent='\uD83D\uDD12 Locked by '+lname+' \u2014 unlock (admin)'}
+  else{btn.textContent='\uD83D\uDD12 Locked by '+lname;btn.disabled=true}
+  bn.textContent=lro?('\uD83D\uDD12 This day is locked by '+lname+'. You can read it, but not edit it.'):'';
+  const hm=ms=>{const m=Math.max(0,Math.round(ms/60000));return Math.floor(m/60)+'h '+String(m%60).padStart(2,'0')+'m'};
+  if(!sub){
+    sm.textContent='';sm.className='';
+    if(!subArmed)sb.textContent='Submit report';
+    sb.disabled=!(db&&myId)||lro;
+  }else{
+    const when=new Date(sub.at).toLocaleString('en-GB',{timeZone:'Africa/Cairo',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+    if(sleft<=0){
+      sm.className='closed';
+      sm.textContent='\uD83D\uDD12 Submitted by '+sname+' on '+when+' (Cairo time). This report is now closed.'+(isAdmin?' As an admin you can still edit it or reopen it.':'');
+    }else{
+      sm.className='';
+      sm.textContent='\u2705 Submitted by '+sname+' on '+when+' (Cairo time). '+((smine||isAdmin)?'You can still edit it for '+hm(sleft)+'.':'It is read-only for you. It closes for good in '+hm(sleft)+'.');
+    }
+    if(isAdmin){if(!subArmed)sb.textContent='Reopen (admin)';sb.disabled=false}
+    else{sb.textContent='Submitted \u2713';sb.disabled=true}
+  }
   if(nro!==ro){
     ro=nro;document.body.classList.toggle('ro',ro);
     SECTIONS.forEach(renderSec);
     document.querySelectorAll('.pcard input').forEach(i=>{i.disabled=ro});
   }
 }
+async function submitReport(){
+  const b=document.getElementById('submitBtn');
+  if(!db||!myId)return;
+  if(!subArmed){
+    subArmed=true;b.textContent=submitState?'Click again to reopen':'Click again to submit';
+    setTimeout(()=>{subArmed=false;applyLock()},3500);return;
+  }
+  subArmed=false;b.disabled=true;
+  try{
+    if(submitState){
+      if(!isAdmin)return;
+      const r=await fetch('/api/submit?date='+current,{method:'DELETE'});
+      if(r.ok){submitState=null}else note('Could not reopen the report.');
+    }else{
+      for(const sec of SECTIONS){if(dirty[sec.id]){clearTimeout(timers[sec.id]);await save(sec)}}
+      const m=/(\d+)%/.exec((document.getElementById('prog')||{}).textContent||'');
+      const r=await fetch('/api/submit?date='+current,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pct:m?m[1]:''})});
+      const j=await r.json().catch(()=>({}));
+      if(j.submit)submitState=j.submit;
+      if(r.ok){note(j.notified===false?'The report was submitted, but the Telegram message could not be sent. Ask the administrator to check the notification settings.':'')}
+      else if(j.error!=='already_submitted')note(j.error==='permission_denied'?'You cannot submit this day.':'Could not submit the report. Please try again.');
+    }
+  }catch(e){note('Could not submit the report. Please try again.')}
+  applyLock();
+}
+document.getElementById('submitBtn').onclick=submitReport;
+setInterval(applyLock,60000);
 async function toggleLock(){
   if(!db||!myId)return;
   const locked=!!(lockState&&lockState.locked),mine=locked&&lockState.owner===myId;

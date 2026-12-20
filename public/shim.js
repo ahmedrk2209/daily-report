@@ -89,7 +89,7 @@
     }
   };
   const css = document.createElement('style');
-  css.textContent = '.viewer .del,.viewer .add,.viewer #samples .addbar,.viewer #photos .addbar,.viewer #lock{display:none!important}';
+  css.textContent = '.viewer .del,.viewer .add,.viewer #samples .addbar,.viewer #photos .addbar,.viewer #lock,.viewer #submitBtn{display:none!important}';
   document.head.appendChild(css);
   getMe().then(me => {
     const go = () => {
