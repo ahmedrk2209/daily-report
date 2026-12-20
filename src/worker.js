@@ -1,0 +1,225 @@
+// Daily Work Report on Cloudflare Workers + D1 (+ optional R2 for photos and videos).
+const enc = new TextEncoder();
+const ITER = 10000;            // PBKDF2 rounds (kept modest for the free plan's 10 ms CPU limit)
+const MAX_MEDIA = 90 * 1048576; // free plan request-body limit is 100 MB
+const PATH_OK = /^[\w.@\-]+(\/[\w.@\-]+)*$/;
+const ID_OK = /^[a-z0-9._-]{2,30}$/;
+const SCHEMA = [
+  'CREATE TABLE IF NOT EXISTS docs(path TEXT PRIMARY KEY, data TEXT NOT NULL, v INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, type TEXT NOT NULL, owner TEXT NOT NULL, size INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)'
+];
+let schemaDone = false, secretCache = null;
+
+const json = (o, s = 200, h = {}) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff', ...h } });
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const b64u = s => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+const same = (a, b) => { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; };
+
+async function init(env) {
+  if (schemaDone) return;
+  await env.DB.batch(SCHEMA.map(s => env.DB.prepare(s)));
+  schemaDone = true;
+}
+async function getSecret(env) {
+  if (secretCache) return secretCache;
+  let r = await env.DB.prepare("SELECT v FROM meta WHERE k='secret'").first();
+  if (!r) {
+    await env.DB.prepare("INSERT OR IGNORE INTO meta(k,v) VALUES('secret',?)").bind(hex(crypto.getRandomValues(new Uint8Array(32)))).run();
+    r = await env.DB.prepare("SELECT v FROM meta WHERE k='secret'").first();
+  }
+  return (secretCache = r.v);
+}
+async function hmac(secret, msg) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', k, enc.encode(msg)));
+}
+async function hashPw(pw, saltHex) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const salt = Uint8Array.from(saltHex.match(/../g).map(h => parseInt(h, 16)));
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: ITER }, k, 256));
+}
+async function makeCookie(env, id, req) {
+  const p = b64u(id + '|' + (Date.now() + 14 * 864e5));
+  const secure = new URL(req.url).protocol === 'https:' ? '; Secure' : '';
+  return 'sid=' + p + '.' + await hmac(await getSecret(env), p) + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=1209600' + secure;
+}
+async function auth(req, env) {
+  const m = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.get('Cookie') || '');
+  if (!m) return null;
+  const [p, h] = m[1].split('.');
+  if (!p || !h || !same(h, await hmac(await getSecret(env), p))) return null;
+  let id, exp; try { [id, exp] = unb64u(p).split('|'); } catch (e) { return null; }
+  if (+exp < Date.now()) return null;
+  const u = await env.DB.prepare('SELECT id,name,role FROM users WHERE id=?').bind(id).first();
+  return u || null;
+}
+async function lockedFor(env, user, dp) {
+  const m = /^reports\/([^/]+)\//.exec(dp);
+  if (!m || user.role === 'admin') return false;
+  const r = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind('reports/' + m[1] + '/meta/lock').first();
+  if (!r) return false;
+  const d = JSON.parse(r.data);
+  return !!(d.locked && d.owner !== user.id);
+}
+async function createUser(env, id, name, role, password) {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const hash = await hashPw(password, salt);
+  await env.DB.prepare('INSERT INTO users(id,name,role,salt,hash) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, role=excluded.role, salt=excluded.salt, hash=excluded.hash')
+    .bind(id, name, role, salt, hash).run();
+}
+const kids = (rows, base) => rows.filter(r => !r.path.slice(base.length + 1).includes('/'));
+
+async function serveMedia(req, env, id) {
+  if (!env.MEDIA || !/^[a-f0-9]{24}$/.test(id)) return json({ error: 'not found' }, 404);
+  const meta = await env.DB.prepare('SELECT type FROM media WHERE id=?').bind(id).first();
+  if (!meta) return json({ error: 'not found' }, 404);
+  const obj = await env.MEDIA.get(id, { range: req.headers });
+  if (!obj) return json({ error: 'not found' }, 404);
+  const h = new Headers({ 'Content-Type': meta.type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+  if (req.headers.get('Range') && obj.range) {
+    const r = obj.range, off = r.offset !== undefined ? r.offset : obj.size - r.suffix, len = r.length !== undefined ? r.length : obj.size - off;
+    h.set('Content-Range', 'bytes ' + off + '-' + (off + len - 1) + '/' + obj.size); h.set('Content-Length', String(len));
+    return new Response(obj.body, { status: 206, headers: h });
+  }
+  h.set('Content-Length', String(obj.size));
+  return new Response(obj.body, { headers: h });
+}
+
+export default {
+  async fetch(req, env) {
+    try {
+      const url = new URL(req.url), p = url.pathname, q = url.searchParams, post = req.method === 'POST';
+      await init(env);
+
+      if (p === '/api/status') {
+        const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+        return json({ needsSetup: n.n === 0, media: !!env.MEDIA });
+      }
+      if (p === '/api/setup' && post) {
+        const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+        if (n.n > 0) return json({ error: 'Already set up' }, 403);
+        const b = await req.json(), id = String(b.user || '').toLowerCase().trim();
+        if (!ID_OK.test(id) || String(b.password || '').length < 6) return json({ error: 'Username: 2-30 letters/numbers. Password: at least 6 characters.' }, 400);
+        await createUser(env, id, String(b.name || id).slice(0, 60), 'admin', String(b.password));
+        return json({ ok: true }, 200, { 'Set-Cookie': await makeCookie(env, id, req) });
+      }
+      if (p === '/api/login' && post) {
+        const b = await req.json(), id = String(b.user || '').toLowerCase().trim();
+        const u = await env.DB.prepare('SELECT salt,hash FROM users WHERE id=?').bind(id).first();
+        const ok = u && same(await hashPw(String(b.password || ''), u.salt), u.hash);
+        if (!ok) return json({ error: 'Wrong username or password' }, 401);
+        return json({ ok: true }, 200, { 'Set-Cookie': await makeCookie(env, id, req) });
+      }
+      if (p === '/api/logout' && post) return json({ ok: true }, 200, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' });
+
+      const user = await auth(req, env);
+      if (!user) {
+        if (p.startsWith('/api/') || p.startsWith('/uploads/') || p.startsWith('/_blob/')) return json({ error: 'auth' }, 401);
+        return Response.redirect(new URL('/login.html', url).toString(), 302);
+      }
+      if (p === '/' || p === '/index.html') return env.ASSETS.fetch(new Request(new URL('/index.html', url), { method: 'GET' }));
+      if (p === '/api/me') return json(user);
+
+      if (p === '/api/profiles') {
+        const ids = (q.get('ids') || '').split(',').filter(x => ID_OK.test(x)).slice(0, 20), out = {};
+        for (const i of ids) { const u = await env.DB.prepare('SELECT name FROM users WHERE id=?').bind(i).first(); if (u) out[i] = { name: u.name }; }
+        return json(out);
+      }
+      if (p === '/api/users') {
+        if (user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+        if (req.method === 'GET') return json({ users: (await env.DB.prepare('SELECT id,name,role FROM users ORDER BY id').all()).results });
+        if (post) {
+          const b = await req.json(), id = String(b.id || '').toLowerCase().trim(), role = b.role;
+          if (!ID_OK.test(id) || !['admin', 'writer', 'viewer'].includes(role) || String(b.password || '').length < 6) return json({ error: 'Username: 2-30 letters/numbers. Password: at least 6 characters.' }, 400);
+          if (id === user.id && role !== 'admin') return json({ error: 'You cannot remove your own admin role.' }, 400);
+          await createUser(env, id, String(b.name || id).slice(0, 60), role, String(b.password));
+          return json({ ok: true });
+        }
+        if (req.method === 'DELETE') {
+          const id = q.get('id') || '';
+          if (id === user.id) return json({ error: 'You cannot delete yourself.' }, 400);
+          await env.DB.prepare('DELETE FROM users WHERE id=?').bind(id).run();
+          return json({ ok: true });
+        }
+      }
+
+      if (p === '/api/doc' || p === '/api/col') {
+        const dp = q.get('path') || '';
+        if (!PATH_OK.test(dp) || dp.length > 200) return json({ error: 'bad path' }, 400);
+        if (p === '/api/col') {
+          const r = await env.DB.prepare('SELECT path,data FROM docs WHERE path>=? AND path<? ORDER BY path').bind(dp + '/', dp + '0').all();
+          return json({ docs: kids(r.results, dp).map(x => ({ id: x.path.slice(dp.length + 1), data: JSON.parse(x.data) })) });
+        }
+        if (req.method === 'GET') {
+          const r = await env.DB.prepare('SELECT data,v FROM docs WHERE path=?').bind(dp).first();
+          return json(r ? { exists: true, data: JSON.parse(r.data), v: r.v } : { exists: false });
+        }
+        if (user.role === 'viewer' || await lockedFor(env, user, dp)) return json({ error: 'permission_denied' }, 403);
+        if (req.method === 'DELETE') { await env.DB.prepare('DELETE FROM docs WHERE path=?').bind(dp).run(); return json({ ok: true }); }
+        if (req.method === 'PUT') {
+          const b = await req.json();
+          if (!b.data || typeof b.data !== 'object') return json({ error: 'bad data' }, 400);
+          let data = b.data;
+          if (b.merge) {
+            const old = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind(dp).first();
+            if (!old) return json({ error: 'not found' }, 404);
+            data = { ...JSON.parse(old.data), ...b.data };
+          }
+          const s = JSON.stringify(data);
+          if (s.length > 900000) return json({ error: 'too large' }, 413);
+          await env.DB.prepare('INSERT INTO docs(path,data,v) VALUES(?,?,1) ON CONFLICT(path) DO UPDATE SET data=excluded.data, v=docs.v+1').bind(dp, s).run();
+          return json({ ok: true });
+        }
+        return json({ error: 'method' }, 405);
+      }
+
+      // One request checks every live subscription of a page: cheap on the free plan.
+      if (p === '/api/sync' && post) {
+        const { subs } = await req.json();
+        if (!Array.isArray(subs) || subs.length > 40 || subs.some(s => !PATH_OK.test(String(s.path)))) return json({ error: 'bad request' }, 400);
+        const res = await env.DB.batch(subs.map(s => s.kind === 'doc'
+          ? env.DB.prepare('SELECT data,v FROM docs WHERE path=?').bind(s.path)
+          : env.DB.prepare('SELECT path,data,v FROM docs WHERE path>=? AND path<? ORDER BY path').bind(s.path + '/', s.path + '0')));
+        const changes = [];
+        subs.forEach((s, i) => {
+          const rows = res[i].results;
+          if (s.kind === 'doc') {
+            const r = rows[0], v = r ? r.v : 0;
+            if (v !== s.ver) changes.push({ i: s.i, exists: !!r, data: r ? JSON.parse(r.data) : null, v });
+          } else {
+            const k = kids(rows, s.path), sig = k.map(r => r.path + ':' + r.v).join('|');
+            if (sig !== s.ver) changes.push({ i: s.i, sig, docs: k.map(r => ({ id: r.path.slice(s.path.length + 1), data: JSON.parse(r.data) })) });
+          }
+        });
+        return json({ changes });
+      }
+
+      if (p === '/api/upload' && post) {
+        if (user.role === 'viewer') return json({ error: 'permission_denied' }, 403);
+        if (!env.MEDIA) return json({ error: 'media_disabled' }, 501);
+        const type = q.get('type') || '', size = +req.headers.get('Content-Length') || 0;
+        if (!/^(image|video)\/[\w.+\-]+$/.test(type)) return json({ error: 'unsupported_type' }, 415);
+        if (!size || size > MAX_MEDIA) return json({ error: 'too_large' }, 413);
+        const id = hex(crypto.getRandomValues(new Uint8Array(12)));
+        await env.MEDIA.put(id, req.body);
+        await env.DB.prepare('INSERT INTO media(id,type,owner,size) VALUES(?,?,?,?)').bind(id, type, user.id, size).run();
+        return json({ id, url: '/uploads/' + id, sizeBytes: size, contentType: type });
+      }
+      if (p === '/api/asset' && req.method === 'DELETE') {
+        const id = q.get('id') || '', m = await env.DB.prepare('SELECT owner FROM media WHERE id=?').bind(id).first();
+        if (!m) return json({ error: 'not found' }, 404);
+        if (m.owner !== user.id && user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+        if (env.MEDIA) await env.MEDIA.delete(id);
+        await env.DB.prepare('DELETE FROM media WHERE id=?').bind(id).run();
+        return json({ ok: true });
+      }
+      if (p.startsWith('/uploads/') || p.startsWith('/_blob/')) return serveMedia(req, env, p.split('/')[2]);
+      return json({ error: 'not found' }, 404);
+    } catch (e) {
+      return json({ error: 'server error' }, 500);
+    }
+  }
+};

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Users - Daily Work Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#e8ecf1;--sheet:#fff;--ink:#14202e;--muted:#5b6b7e;--rule:#c9d2dd;--red:#c62828;--accent:#1f5fbf}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141c;--sheet:#161e29;--ink:#e8edf3;--muted:#93a1b3;--rule:#2c3a4b;--red:#ff6b6b;--accent:#6aa3ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 14px 60px}
+section{background:var(--sheet);border:1px solid var(--rule);border-top:3px solid var(--red);border-radius:4px;padding:16px;margin-bottom:18px}
+h1,h2{font-size:17px;margin:0 0 12px}
+a{color:var(--accent);font-weight:700}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--rule)}
+input,select{padding:8px 9px;border:1px solid var(--rule);border-radius:3px;background:transparent;color:var(--ink);font:inherit;width:100%}
+label{display:block;font-weight:700;margin:10px 0 4px}
+button{padding:8px 14px;border:0;border-radius:4px;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer}
+button.d{background:none;color:var(--red);padding:4px 8px}
+#e{color:var(--red);font-weight:700;min-height:1.4em;margin-top:8px}
+.hint{color:var(--muted);margin:6px 0 0}
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">&larr; Back to the report</a></p>
+  <section>
+    <h1>Users</h1>
+    <table><thead><tr><th>Username</th><th>Name</th><th>Role</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+  </section>
+  <section>
+    <h2>Add a user, or change a password / role</h2>
+    <label for="id">Username (lowercase letters, numbers, . _ -)</label><input id="id" autocomplete="off">
+    <label for="nm">Display name</label><input id="nm" autocomplete="off">
+    <label for="rl">Role</label>
+    <select id="rl"><option value="writer">writer - fills in reports</option><option value="viewer">viewer - read only (managers)</option><option value="admin">admin - everything</option></select>
+    <label for="pw">Password (at least 6 characters)</label><input id="pw" type="password" autocomplete="new-password">
+    <p class="hint">Using an existing username replaces that person's password and role.</p>
+    <p><button id="save">Save user</button></p>
+    <div id="e" role="alert"></div>
+  </section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+async function load(){
+  const r=await fetch('/api/users');
+  if(r.status===401){location.href='/login.html';return}
+  if(!r.ok){$('rows').innerHTML='<tr><td colspan="4">Only administrators can open this page.</td></tr>';return}
+  const {users}=await r.json();const me=await (await fetch('/api/me')).json();
+  $('rows').innerHTML='';
+  users.forEach(u=>{
+    const tr=document.createElement('tr');
+    [u.id,u.name,u.role].forEach(t=>{const td=document.createElement('td');td.textContent=t;tr.appendChild(td)});
+    const td=document.createElement('td');
+    if(u.id!==me.id){const b=document.createElement('button');b.className='d';b.textContent='Delete';let a=false;
+      b.onclick=async()=>{if(!a){a=true;b.textContent='Sure?';setTimeout(()=>{a=false;b.textContent='Delete'},2500);return}
+        await fetch('/api/users?id='+encodeURIComponent(u.id),{method:'DELETE'});load()};td.appendChild(b)}
+    tr.appendChild(td);$('rows').appendChild(tr);
+  });
+}
+$('save').onclick=async()=>{
+  $('e').textContent='';
+  const r=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:$('id').value,name:$('nm').value,role:$('rl').value,password:$('pw').value})});
+  if(r.ok){$('id').value=$('nm').value=$('pw').value='';load()}else{$('e').textContent=(await r.json()).error||'Could not save'}
+};
+load();
+</script>
+</body>
+</html>

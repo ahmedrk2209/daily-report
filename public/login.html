@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign in - Daily Work Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#e8ecf1;--sheet:#fff;--ink:#14202e;--muted:#5b6b7e;--rule:#c9d2dd;--red:#c62828;--accent:#1f5fbf}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141c;--sheet:#161e29;--ink:#e8edf3;--muted:#93a1b3;--rule:#2c3a4b;--red:#ff6b6b;--accent:#6aa3ff}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+form{width:min(380px,92vw);background:var(--sheet);border:1px solid var(--rule);border-top:4px solid var(--red);border-radius:4px;padding:24px}
+h1{font-size:19px;margin:0 0 6px}
+p{margin:0 0 8px;color:var(--muted)}
+label{display:block;font-weight:700;margin:12px 0 4px}
+input{width:100%;padding:9px 10px;border:1px solid var(--rule);border-radius:3px;background:transparent;color:var(--ink);font:inherit}
+input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+button{width:100%;margin-top:18px;padding:10px;border:0;border-radius:4px;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer}
+#e{color:var(--red);font-weight:700;margin-top:12px;min-height:1.4em}
+#nm{display:none}
+</style>
+</head>
+<body>
+<form id="f">
+  <h1 id="h">Daily Work Report</h1>
+  <p id="sub"></p>
+  <div id="nm"><label for="n">Display name</label><input id="n" autocomplete="name"></div>
+  <label for="u">Username</label><input id="u" autocomplete="username" autofocus required>
+  <label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
+  <button id="b">Sign in</button>
+  <div id="e" role="alert"></div>
+</form>
+<script>
+const $=id=>document.getElementById(id);
+let setup=false;
+fetch('/api/status').then(r=>r.json()).then(s=>{
+  if(s.needsSetup){setup=true;$('h').textContent='First-time setup';$('sub').textContent='Create the administrator account. You will use it to add everyone else.';$('nm').style.display='block';$('b').textContent='Create account';$('p').autocomplete='new-password'}
+}).catch(()=>{});
+$('f').onsubmit=async ev=>{
+  ev.preventDefault();$('e').textContent='';
+  try{
+    const body={user:$('u').value,password:$('p').value};
+    if(setup)body.name=$('n').value||$('u').value;
+    const r=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(r.ok){location.href='/';return}
+    $('e').textContent=(await r.json()).error||'Could not sign in';
+  }catch(x){$('e').textContent='Could not reach the server'}
+};
+</script>
+</body>
+</html>
