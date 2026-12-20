@@ -116,13 +116,13 @@ button.hit b{display:block;color:var(--navy)}
 <main id="main"></main>
 
 <script>
-const FP=['Flash point','Freeze point'], CP=['C10%','C14%','PURITY'], PH=['PH'], NP=['NP'];
+const FP=['Flash point','Freezing point'], CP=['C10%','C14%','PURITY'], PH=['PH'], NP=['NP'];
 const SECTIONS=[
  {id:'info',title:'Report Info',single:1,cols:[{k:'by',l:'Group'},{k:'shift',l:'Shift',o:['1ST DAY','2ND DAY','1ST NIGHT','2ND NIGHT']},{k:'sign',l:'Signature'}]},
  {id:'parameters',title:'1. Parameters',labelHead:'Parameter',groups:[{name:'',items:[{n:'U-100 Feed',u:'m3/hr'},{n:'100-PIC001',u:'Kg/cm2'},{n:'930_TK02',u:'m3/hr'},{n:'930_TK012A',u:'m3/hr'},{n:'930_TK012B',u:'m3/hr'},{n:'300-TK01',u:'m3/hr'},{n:'100-C1 SC',u:'m3/hr'},{n:'100-C2 SC',u:'m3/hr'},{n:'Total LKD',u:'m3/hr'},{n:'Mod-LKD',u:'m3/hr'},{n:'U-300 Capacity',u:'%'}]}],cols:[{k:'value',l:'Value'},{k:'unit',l:'Unit',fixed:1},{k:'notes',l:'Notes',w:'40%'}]},
- {id:'samples',title:'2. Samples',labelHead:'Test',
+ {id:'samples',title:'2. Lab results',labelHead:'Test',
   groups:[{name:'100-SN006',items:PH},{name:'100-SN008',items:FP},{name:'300-SN009',items:CP},{name:'300-SN001',items:NP},{name:'300-SN015',items:NP}],
-  optional:[{name:'Flash point & Freeze point',items:FP},{name:'PH',items:PH},{name:'C10%, C14% & PURITY',items:CP},{name:'NP',items:NP}],
+  optional:[{name:'Flash point & Freezing point',items:FP},{name:'PH',items:PH},{name:'C10%, C14% & PURITY',items:CP},{name:'NP',items:NP}],
   cols:[{k:'r1',l:'1'},{k:'r2',l:'2'},{k:'r3',l:'3'}]},
  {id:'action',title:'3. Action Taken',cols:[{k:'action',l:'Action taken',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
  {id:'maintenance',title:'4. Maintenance',cols:[{k:'equipment',l:'Equipment'},{k:'work',l:'Work done'},{k:'type',l:'Type',o:['Preventive','Corrective','Inspection']},{k:'by',l:'By'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
@@ -137,14 +137,57 @@ function iso(d){const z=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+
 function setStatus(t){st.textContent=t}
 function note(t){msg.textContent=t;msg.style.display=t?'block':'none'}
 function blank(sec){const r={};sec.cols.forEach(c=>r[c.k]='');return r}
+
+function numOf(v){const n=parseFloat(String(v==null?'':v).replace(',','.'));return isFinite(n)?n:null}
+function avgRow(secId,group,label){
+  const r=(rows[secId]||[]).find(x=>!x.gid&&(x.group||'')===group&&x.label===label);
+  if(!r)return null;
+  const ns=['r1','r2','r3'].map(k=>numOf(r[k])).filter(n=>n!==null);
+  return ns.length?ns.reduce((a,b)=>a+b,0)/ns.length:null;
+}
+// Automatic values: (1) 100-C1 SC as % of U-100 Feed, shown in its Notes cell;
+// (2) Recovery = purity*(A-B) / (A*(purity-B)) * 100, with A = 300-SN001 NP, B = 300-SN015 NP, purity = 300-SN009 PURITY.
+function recalc(){
+  const ch=[];
+  const par=rows.parameters||[];
+  const c1=par.find(r=>r.label==='100-C1 SC'),fd=par.find(r=>r.label==='U-100 Feed');
+  if(c1&&fd){
+    const a=numOf(c1.value),b=numOf(fd.value);
+    const t=(a!==null&&b)?(a/b*100).toFixed(2)+' %':'';
+    if(c1.notes!==t){c1.notes=t;ch.push({sec:'parameters',label:'100-C1 SC',group:'',k:'notes',val:t})}
+  }
+  const rec=(rows.calculations||[]).find(r=>r.label==='Recovery');
+  if(rec){
+    const P=avgRow('samples','300-SN009','PURITY'),A=avgRow('samples','300-SN001','NP'),B=avgRow('samples','300-SN015','NP');
+    let t='';
+    if(P!==null&&A!==null&&B!==null){
+      const den=A*(P-B);
+      if(den!==0){const v=P*(A-B)/den*100;if(isFinite(v))t=String(+v.toFixed(2))}
+    }
+    if(rec.value!==t){rec.value=t;ch.push({sec:'calculations',label:'Recovery',group:'',k:'value',val:t})}
+  }
+  return ch;
+}
+function setCell(secId,label,group,k,val){
+  document.querySelectorAll('#'+secId+' tbody tr').forEach(tr=>{
+    if(tr.dataset.lbl===label&&(tr.dataset.grp||'')===group){
+      const el=tr.querySelector('[data-k="'+k+'"]');if(el&&el.value!==val)el.value=val;
+    }
+  });
+}
+function derive(save){
+  const ch=recalc();
+  ch.forEach(c=>setCell(c.sec,c.label,c.group,c.k,c.val));
+  if(save)[...new Set(ch.map(c=>c.sec))].forEach(id=>{const sc=SECTIONS.find(x=>x.id===id);if(sc)queueSave(sc)});
+}
 function fixedRows(sec){const out=[];sec.groups.forEach(g=>g.items.forEach(it=>{const r=blank(sec);const o=typeof it==='string'?{n:it}:it;r.group=g.name||'';r.label=o.n;if(o.u)r.unit=o.u;out.push(r)}));return out}
 function init(sec){return sec.groups?fixedRows(sec):sec.single?[blank(sec)]:[blank(sec),blank(sec),blank(sec)]}
 function fromSaved(sec,saved){
   saved=saved||[];
   if(!sec.groups){const r=saved.map(x=>({...blank(sec),...x}));return r.length?r:[blank(sec)]}
-  const m={};saved.filter(x=>!x.gid).forEach(x=>m[(x.group||'')+'|'+x.label]=x);
+  const m={};saved.filter(x=>!x.gid).forEach(x=>{const lb=x.label==='Freeze point'?'Freezing point':x.label;m[(x.group||'')+'|'+lb]=x});
   const fixed=fixedRows(sec).map(r=>({...r,...(m[r.group+'|'+r.label]||{}),group:r.group,label:r.label,...(r.unit?{unit:r.unit}:{})}));
-  const extra=saved.filter(x=>x.gid).map(x=>({...blank(sec),...x}));
+  const extra=saved.filter(x=>x.gid).map(x=>({...blank(sec),...x,...(x.label==='Freeze point'?{label:'Freezing point'}:{})}));
   return fixed.concat(extra);
 }
 function fit(el){el.style.height='auto';el.style.height=Math.max(60,el.scrollHeight+2)+'px'}
@@ -209,6 +252,7 @@ function renderSec(sec){
       }
     }
     const tr=document.createElement('tr');
+    tr.dataset.lbl=row.label||'';tr.dataset.grp=row.group||'';
     if(row.from){tr.className='carried';tr.title='Carried over from '+row.from}
     if(sec.groups){const lt=document.createElement('td');lt.className='lbl';lt.textContent=row.label;tr.appendChild(lt)}
     sec.cols.forEach(c=>{
@@ -220,8 +264,9 @@ function renderSec(sec){
         el.value=row[c.k]||'';
       }else if(c.ta){el=document.createElement('textarea');el.value=row[c.k]||''}
       else{el=document.createElement('input');el.type=c.t||'text';el.value=row[c.k]||''}
-      el.setAttribute('aria-label',c.l);el.dataset.v=el.value;if(ro)el.disabled=true;
-      el.oninput=el.onchange=()=>{row[c.k]=el.value;el.dataset.v=el.value;fit(el);queueSave(sec);updateCounts()};
+      el.setAttribute('aria-label',c.l);el.dataset.v=el.value;el.dataset.k=c.k;if(ro)el.disabled=true;
+      if((sec.id==='parameters'&&row.label==='100-C1 SC'&&c.k==='notes')||(sec.id==='calculations'&&row.label==='Recovery'&&c.k==='value')){el.readOnly=true;el.title='Calculated automatically';el.style.fontWeight='700'}
+      el.oninput=el.onchange=()=>{row[c.k]=el.value;el.dataset.v=el.value;fit(el);queueSave(sec);derive(true);updateCounts()};
       td.appendChild(el);tr.appendChild(td);
     });
     if(!sec.groups&&!sec.single){
@@ -240,6 +285,7 @@ function renderSec(sec){
   body.querySelectorAll('textarea').forEach(fit);
   const car=(rows[sec.id]||[]).filter(r=>r.from),hint=document.querySelector('#'+sec.id+' .hint');
   if(hint)hint.textContent=car.length?('\u21A9 '+car.length+' open item(s) carried over from '+car[0].from+' (marked in amber).'):'';
+  derive(false);
   updateCounts();
 }
 
@@ -460,7 +506,7 @@ async function drawTrend(it,days,out,btn){
     try{
       const sn=await db.doc('reports/'+d+'/sections/'+it.sec).get();
       if(!sn.exists)return null;
-      const r=(sn.data().rows||[]).find(x=>!x.gid&&(x.group||'')===it.group&&x.label===it.label);
+      const r=(sn.data().rows||[]).find(x=>!x.gid&&(x.group||'')===it.group&&(x.label===it.label||(it.label==='Freezing point'&&x.label==='Freeze point')));
       if(!r)return null;
       const ns=sec.cols.filter(c=>!c.fixed&&c.k!=='notes').map(c=>parseFloat(String(r[c.k]).replace(',','.'))).filter(n=>isFinite(n));
       return ns.length?ns.reduce((a,b)=>a+b,0)/ns.length:null;
