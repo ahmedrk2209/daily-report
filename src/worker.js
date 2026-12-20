@@ -56,13 +56,30 @@ async function auth(req, env) {
   const u = await env.DB.prepare('SELECT id,name,role FROM users WHERE id=?').bind(id).first();
   return u || null;
 }
+const DAY_MS = 86400000;
+// A day is read-only for a user when: (1) someone else locked it, or
+// (2) the report was submitted and either it is someone else's, or its 24 hours have passed. Admins are never blocked.
 async function lockedFor(env, user, dp) {
   const m = /^reports\/([^/]+)\//.exec(dp);
   if (!m || user.role === 'admin') return false;
-  const r = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind('reports/' + m[1] + '/meta/lock').first();
-  if (!r) return false;
-  const d = JSON.parse(r.data);
-  return !!(d.locked && d.owner !== user.id);
+  const base = 'reports/' + m[1] + '/meta/';
+  const [l, sb] = await env.DB.batch([
+    env.DB.prepare('SELECT data FROM docs WHERE path=?').bind(base + 'lock'),
+    env.DB.prepare('SELECT data FROM docs WHERE path=?').bind(base + 'submit')
+  ]);
+  if (l.results[0]) { const d = JSON.parse(l.results[0].data); if (d.locked && d.owner !== user.id) return true; }
+  if (sb.results[0]) { const d = JSON.parse(sb.results[0].data); if (d.by !== user.id || Date.now() - d.at > DAY_MS) return true; }
+  return false;
+}
+async function notifyTelegram(env, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return null; // notifications not set up: stay silent
+  try {
+    const r = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/sendMessage', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true })
+    });
+    return r.ok;
+  } catch (e) { return false; }
 }
 async function createUser(env, id, name, role, password) {
   const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
@@ -157,7 +174,7 @@ export default {
           const r = await env.DB.prepare('SELECT data,v FROM docs WHERE path=?').bind(dp).first();
           return json(r ? { exists: true, data: JSON.parse(r.data), v: r.v } : { exists: false });
         }
-        if (user.role === 'viewer' || await lockedFor(env, user, dp)) return json({ error: 'permission_denied' }, 403);
+        if (user.role === 'viewer' || /\/meta\/submit$/.test(dp) || await lockedFor(env, user, dp)) return json({ error: 'permission_denied' }, 403);
         if (req.method === 'DELETE') { await env.DB.prepare('DELETE FROM docs WHERE path=?').bind(dp).run(); return json({ ok: true }); }
         if (req.method === 'PUT') {
           const b = await req.json();
@@ -177,6 +194,43 @@ export default {
       }
 
       // One request checks every live subscription of a page: cheap on the free plan.
+      if (p === '/api/submit') {
+        const date = q.get('date') || '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'bad date' }, 400);
+        const sp = 'reports/' + date + '/meta/submit';
+        const cur = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind(sp).first();
+        if (req.method === 'DELETE') {
+          if (user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+          await env.DB.prepare('DELETE FROM docs WHERE path=?').bind(sp).run();
+          return json({ ok: true });
+        }
+        if (post) {
+          if (user.role === 'viewer') return json({ error: 'permission_denied' }, 403);
+          if (cur) return json({ error: 'already_submitted', submit: JSON.parse(cur.data) }, 409);
+          if (await lockedFor(env, user, 'reports/' + date + '/sections/x')) return json({ error: 'permission_denied' }, 403);
+          const b = await req.json().catch(() => ({}));
+          const info = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind('reports/' + date + '/sections/info').first();
+          const row = info ? ((JSON.parse(info.data).rows || [])[0] || {}) : {};
+          const pct = String(b.pct || '').replace(/[^\d]/g, '').slice(0, 3);
+          const rec = { by: user.id, name: user.name, at: Date.now(), pct, group: String(row.by || '').slice(0, 40), shift: String(row.shift || '').slice(0, 20) };
+          await env.DB.prepare('INSERT INTO docs(path,data,v) VALUES(?,?,1)').bind(sp, JSON.stringify(rec)).run();
+          const when = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(rec.at));
+          const text = '\u2705 \u062A\u0645 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u064A\u0648\u0645\u064A / Daily report submitted\n\uD83D\uDCC5 ' + date +
+            '\n\uD83D\uDC65 Group: ' + (rec.group || '-') + '  |  Shift: ' + (rec.shift || '-') +
+            '\n\uD83D\uDCCA Completion: ' + (pct ? pct + '%' : '-') +
+            '\n\u270D\uFE0F By: ' + user.name + '\n\uD83D\uDD52 ' + when + ' (Cairo)\n' + url.origin;
+          const notified = await notifyTelegram(env, text);
+          return json({ ok: true, notified, submit: rec });
+        }
+        return json({ error: 'method' }, 405);
+      }
+      if (p === '/api/notify-test' && post) {
+        if (user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+        if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return json({ ok: false, error: 'not_configured' });
+        const ok = await notifyTelegram(env, '\u2705 Test message from the Daily Work Report site. Notifications are working.');
+        return json({ ok, error: ok ? null : 'telegram_rejected' });
+      }
+
       if (p === '/api/sync' && post) {
         const { subs } = await req.json();
         if (!Array.isArray(subs) || subs.length > 40 || subs.some(s => !PATH_OK.test(String(s.path)))) return json({ error: 'bad request' }, 400);
