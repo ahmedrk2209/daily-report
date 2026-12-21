@@ -42,12 +42,24 @@ button.d{background:none;color:var(--red);padding:4px 8px}
     <div id="e" role="alert"></div>
   </section>
   <section>
+    <h2>Shift schedule</h2>
+    <p class="hint">Each group works 2 day shifts, then 2 night shifts, then rests. The shift of every report is worked out from its date and its group.</p>
+    <label for="order">Groups, in the order they start their 1ST DAY (separated by commas)</label>
+    <input id="order" placeholder="A, B, D, C" autocomplete="off">
+    <label for="anchor">Date on which the FIRST group in the list starts its 1ST DAY</label>
+    <input id="anchor" type="date">
+    <p><button id="schSave">Save schedule</button></p>
+    <div id="schMsg" role="status"></div>
+    <table id="prev" style="margin-top:10px"><thead><tr><th>Date</th><th>Day shift</th><th>Night shift</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section>
     <h2>Telegram notifications</h2>
     <p class="hint">A message is sent to your Telegram group every time someone submits a report.</p>
     <p><button id="tg">Send a test message</button></p>
     <div id="tgr" role="status"></div>
   </section>
 </main>
+<script src="/schedule.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 async function load(){
@@ -70,6 +82,38 @@ $('save').onclick=async()=>{
   $('e').textContent='';
   const r=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:$('id').value,name:$('nm').value,role:$('rl').value,password:$('pw').value})});
   if(r.ok){$('id').value=$('nm').value=$('pw').value='';load()}else{$('e').textContent=(await r.json()).error||'Could not save'}
+};
+
+function readCfg(){
+  const order=$('order').value.split(',').map(x=>x.trim().toUpperCase()).filter(Boolean);
+  const anchor=$('anchor').value;
+  return {order,anchor};
+}
+function preview(){
+  const c=readCfg(),tb=document.querySelector('#prev tbody');tb.innerHTML='';
+  if(!c.order.length||!c.anchor)return;
+  const add=(d,n)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10)};
+  for(let i=-2;i<10;i++){
+    const d=add(c.anchor,i),a=Schedule.dutyFor(c,d,'d'),b=Schedule.dutyFor(c,d,'n');
+    const tr=document.createElement('tr');
+    [d,'Group '+a.group+' \u00B7 '+a.code,'Group '+b.group+' \u00B7 '+b.code].forEach(t=>{const td=document.createElement('td');td.textContent=t;tr.appendChild(td)});
+    tb.appendChild(tr);
+  }
+}
+$('order').oninput=$('anchor').oninput=preview;
+(async()=>{
+  try{
+    const j=await (await fetch('/api/doc?path=config%2Fschedule')).json();
+    if(j.exists){$('order').value=j.data.order.join(', ');$('anchor').value=j.data.anchor}else{$('order').value='A, B, D, C';$('anchor').value='2026-12-18'}
+    preview();
+  }catch(e){}
+})();
+$('schSave').onclick=async()=>{
+  const c=readCfg();
+  if(c.order.length<2||!c.anchor){$('schMsg').textContent='Enter at least two groups and the date.';return}
+  if(new Set(c.order).size!==c.order.length){$('schMsg').textContent='Each group name must appear once.';return}
+  const r=await fetch('/api/doc?path=config%2Fschedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:c})});
+  $('schMsg').textContent=r.ok?'Saved. New reports now use this schedule.':'Could not save (administrators only).';
 };
 $('tg').onclick=async()=>{
   $('tgr').textContent='Sending...';

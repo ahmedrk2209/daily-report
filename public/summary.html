@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Handover summary - Daily Work Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0b1f3a">
+<style>
+:root{--bg:#e8ecf1;--sheet:#fff;--ink:#14202e;--muted:#5b6b7e;--rule:#c9d2dd;--fixed:#eef2f7;--brand:#0b1f3a;--accent:#1f5fbf;--red:#c62828;--navy:#0d2a6b;--ok:#1a7f4b;--warn:#b7791f}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141c;--sheet:#161e29;--ink:#e8edf3;--muted:#93a1b3;--rule:#2c3a4b;--fixed:#1c2735;--brand:#08111f;--accent:#6aa3ff;--red:#ff6b6b;--navy:#8db4ff;--ok:#4cc38a;--warn:#e0b04a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{background:var(--brand);color:#fff;padding:16px 20px;border-bottom:4px solid var(--red);display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+header h1{margin:0;font-size:18px}
+header a{color:#fff;font-weight:700}
+main{max-width:980px;margin:0 auto;padding:18px 14px 70px}
+section{background:var(--sheet);border:1px solid var(--rule);border-top:3px solid var(--red);border-radius:4px;margin-bottom:18px;padding:14px 16px}
+h2{font-size:15px;margin:0 0 10px;color:var(--red)}
+h2::before{content:"\25C6";margin-right:8px}
+button{font:inherit;cursor:pointer;border-radius:4px;border:1px solid var(--rule);background:var(--sheet);color:var(--ink);padding:7px 12px;font-weight:700}
+button.p{background:var(--accent);color:#fff;border-color:var(--accent)}
+.list{display:grid;gap:8px}
+.item{display:block;width:100%;text-align:left;padding:10px 12px}
+.item.on{border-color:var(--accent);box-shadow:inset 4px 0 0 var(--accent)}
+.item small{display:block;color:var(--muted);font-weight:500}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.badge{display:inline-block;padding:3px 9px;border-radius:4px;font-weight:700;border:1px solid var(--rule);background:var(--fixed);font-size:13px}
+.badge.day{border-color:#d9a400;background:color-mix(in srgb,#ffc107 20%,var(--sheet))}
+.badge.night{border-color:#4a5fb0;background:color-mix(in srgb,#5c6bc0 24%,var(--sheet))}
+.rep{border:1px solid var(--rule);border-radius:4px;margin:10px 0;overflow:hidden}
+.rep>.h{padding:8px 12px;background:var(--fixed);font-weight:700;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rep>.b{padding:8px 12px}
+.rep h3{margin:8px 0 4px;font-size:14px;color:var(--navy)}
+.rep ul{margin:0 0 6px;padding-left:20px}
+.muted{color:var(--muted)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+.st{font-weight:700}
+.st.Open{color:var(--red)}.st.In{color:var(--warn)}.st.Done,.st.Closed{color:var(--ok)}
+.users{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;margin:8px 0}
+.users label{display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--rule);border-radius:4px}
+#msg{color:var(--ok);font-weight:700;min-height:1.4em}
+@media print{header,.noprint{display:none}body{background:#fff;color:#000}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Handover summaries</h1>
+  <a href="/">&larr; Back to the report</a>
+</header>
+<main>
+  <section class="noprint"><h2>Your summaries</h2><div id="list" class="list"></div><div id="empty" class="muted"></div></section>
+  <div id="detail"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const api=async(u,o)=>{const r=await fetch(u,Object.assign({credentials:'same-origin'},o));if(r.status===401){location.href='/login.html';throw new Error('auth')}return r};
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
+const fmtWhen=ms=>new Date(ms).toLocaleString('en-GB',{timeZone:'Africa/Cairo',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+const per=r=>(r.period==='n'?'\uD83C\uDF19 Night':'\u2600\uFE0F Day');
+let current=null;
+
+async function loadList(){
+  const j=await (await api('/api/summaries')).json();
+  const list=$('list');list.innerHTML='';
+  if(!j.summaries.length){$('empty').textContent='No handover summaries yet. One is created automatically when a 2ND NIGHT report is submitted.';return}
+  $('empty').textContent='';
+  j.summaries.forEach(s=>{
+    const b=el('button','item');b.dataset.id=s.id;
+    b.appendChild(el('span','', 'Group '+(s.group||'?')+'  \u00B7  '+s.from+' to '+s.to));
+    b.appendChild(el('small','','Prepared by '+s.byName+'  \u00B7  '+fmtWhen(s.at)));
+    b.onclick=()=>openSummary(s.id);list.appendChild(b);
+  });
+  const want=new URLSearchParams(location.search).get('id')||j.summaries[0].id;
+  openSummary(j.summaries.some(x=>x.id===want)?want:j.summaries[0].id);
+}
+
+function textOf(d){
+  const L=[];
+  L.push('HANDOVER SUMMARY - Group '+(d.group||'?'));
+  L.push('From '+d.from+' to '+d.to+' (8 reports)');
+  L.push('Prepared by: '+d.byName+' - '+fmtWhen(d.at));L.push('');
+  L.push('OPEN FOLLOW-UP ITEMS');
+  if(!d.follow.length)L.push('- none');
+  d.follow.forEach(f=>L.push('- '+f.item+(f.owner?' ('+f.owner+')':'')+(f.status?' ['+f.status+']':'')+(f.notes?' - '+f.notes:'')));
+  d.reports.forEach(r=>{
+    L.push('');L.push(r.date+' - '+(r.period==='n'?'Night':'Day')+(r.shift?' - '+r.shift:'')+(r.group?' - Group '+r.group:''));
+    if(!r.actions.length&&!r.maintenance.length){L.push('  nothing recorded');return}
+    if(r.actions.length){L.push('  Action taken:');r.actions.forEach(a=>L.push('   - '+a.action+(a.status?' ['+a.status+']':'')))}
+    if(r.maintenance.length){L.push('  Maintenance:');r.maintenance.forEach(m=>L.push('   - '+[m.equipment,m.work].filter(Boolean).join(': ')+(m.type||m.by||m.status?' ['+[m.type,m.by,m.status].filter(Boolean).join(', ')+']':'')))}
+  });
+  return L.join('\n');
+}
+
+async function openSummary(id){
+  const r=await api('/api/summary?id='+encodeURIComponent(id));
+  const box=$('detail');
+  if(!r.ok){box.innerHTML='';box.appendChild(el('section','', 'You do not have access to this summary.'));return}
+  const d=await r.json();current=d;
+  document.querySelectorAll('.item').forEach(b=>b.classList.toggle('on',b.dataset.id===id));
+  history.replaceState(null,'','?id='+encodeURIComponent(id));
+  box.innerHTML='';
+  const head=el('section');
+  head.appendChild(el('h2','','Group '+(d.group||'?')+' handover'));
+  head.appendChild(el('div','muted','From '+d.from+' to '+d.to+'  \u00B7  prepared by '+d.byName+'  \u00B7  '+fmtWhen(d.at)));
+  const na=d.reports.reduce((n,x)=>n+x.actions.length,0),nm=d.reports.reduce((n,x)=>n+x.maintenance.length,0);
+  head.appendChild(el('div','','8 reports  \u00B7  '+na+' action'+(na===1?'':'s')+' taken  \u00B7  '+nm+' maintenance job'+(nm===1?'':'s')+'  \u00B7  '+d.follow.length+' open follow-up'+(d.follow.length===1?'':'s')));
+  const bar=el('div','bar noprint');
+  const wa=el('button','p','Send link via WhatsApp');
+  wa.onclick=()=>{
+    const msg='Handover summary - Group '+(d.group||'?')+' ('+d.from+' to '+d.to+'). Open it here (sign-in required): '+location.origin+'/summary.html?id='+encodeURIComponent(d.id);
+    window.open('https://wa.me/?text='+encodeURIComponent(msg),'_blank','noopener');
+  };
+  const cp=el('button','','Copy full text');
+  cp.onclick=async()=>{try{await navigator.clipboard.writeText(textOf(d));$('msg').textContent='Copied. Paste it anywhere, for example in WhatsApp.'}catch(e){$('msg').textContent='Could not copy on this device.'}};
+  const pr=el('button','','Print / Save as PDF');pr.onclick=()=>window.print();
+  bar.append(wa,cp,pr);
+  if(d.canManage){
+    const rf=el('button','','Refresh from the reports');
+    rf.onclick=async()=>{rf.disabled=true;await api('/api/summary-refresh?id='+encodeURIComponent(d.id),{method:'POST'});$('msg').textContent='Refreshed.';openSummary(d.id)};
+    bar.appendChild(rf);
+  }
+  head.appendChild(bar);head.appendChild(el('div','','')).id='msg';
+  box.appendChild(head);
+
+  const fu=el('section');fu.appendChild(el('h2','','Open follow-up items'));
+  if(!d.follow.length)fu.appendChild(el('div','muted','None.'));
+  else{
+    const t=el('table');t.innerHTML='<thead><tr><th>Item</th><th>Responsible</th><th>Status</th><th>Notes</th></tr></thead>';
+    const tb=el('tbody');
+    d.follow.forEach(f=>{const tr=el('tr');[f.item,f.owner,f.status,f.notes].forEach((v,i)=>{const td=el('td',i===2?'st '+(v||'').split(' ')[0]:'',v);tr.appendChild(td)});tb.appendChild(tr)});
+    t.appendChild(tb);fu.appendChild(t);
+  }
+  box.appendChild(fu);
+
+  const rs=el('section');rs.appendChild(el('h2','','Action taken and maintenance, report by report'));
+  d.reports.forEach(r=>{
+    const w=el('div','rep'),h=el('div','h');
+    h.appendChild(el('span','badge '+(r.period==='n'?'night':'day'),per(r)+(r.shift?' \u00B7 '+r.shift:'')));
+    h.appendChild(el('span','',r.date));
+    if(r.group)h.appendChild(el('span','muted','Group '+r.group));
+    w.appendChild(h);
+    const b=el('div','b');
+    if(!r.actions.length&&!r.maintenance.length)b.appendChild(el('div','muted','Nothing recorded.'));
+    if(r.actions.length){b.appendChild(el('h3','','Action taken'));const u=el('ul');r.actions.forEach(a=>{const li=el('li','',a.action);if(a.status)li.appendChild(el('span','st '+a.status.split(' ')[0],'  ['+a.status+']'));u.appendChild(li)});b.appendChild(u)}
+    if(r.maintenance.length){b.appendChild(el('h3','','Maintenance'));const u=el('ul');r.maintenance.forEach(m=>{const li=el('li','',[m.equipment,m.work].filter(Boolean).join(': '));const meta=[m.type,m.by,m.status].filter(Boolean).join(', ');if(meta)li.appendChild(el('span','muted','  ['+meta+']'));u.appendChild(li)});b.appendChild(u)}
+    w.appendChild(b);rs.appendChild(w);
+  });
+  box.appendChild(rs);
+
+  if(d.canManage){
+    const sh=el('section','noprint');sh.appendChild(el('h2','','Who can view this summary'));
+    sh.appendChild(el('div','muted','You and the administrators always can. Tick the people who should also see it, then save.'));
+    const ul=await (await api('/api/userlist')).json();
+    const grid=el('div','users');
+    ul.users.filter(u=>u.id!==d.by).forEach(u=>{
+      const l=el('label');const c=document.createElement('input');c.type='checkbox';c.value=u.id;c.checked=(d.access||[]).includes(u.id);
+      l.append(c,document.createTextNode(u.name));grid.appendChild(l);
+    });
+    sh.appendChild(grid);
+    const sv=el('button','p','Save access');
+    const note=el('span','muted','');note.style.marginLeft='10px';
+    sv.onclick=async()=>{
+      const users=[...grid.querySelectorAll('input:checked')].map(i=>i.value);
+      const r=await api('/api/summary-access?id='+encodeURIComponent(d.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({users})});
+      note.textContent=r.ok?'Saved. '+users.length+' '+(users.length===1?'person':'people')+' can view it.':'Could not save.';
+    };
+    sh.append(sv,note);box.appendChild(sh);
+  }
+}
+loadList().catch(()=>{});
+</script>
+</body>
+</html>

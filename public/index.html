@@ -16,6 +16,7 @@
 <script>if('serviceWorker' in navigator)addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){})})</script>
 
 <script src="/shim.js"></script>
+<script src="/schedule.js"></script>
 <script src="/xlsx.full.min.js"></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap">
 <style>
@@ -52,6 +53,7 @@ th+th,td+td{border-left:1px solid var(--rule)}
 td{padding:5px;border-bottom:1px solid var(--rule);vertical-align:top}
 tbody tr:hover td:not(.lbl){background:color-mix(in srgb,var(--accent) 6%,transparent)}
 td input,td select,td textarea{width:100%;padding:7px 9px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font:inherit}
+td input,td select,td textarea,.pcard input,.addbar input{font-weight:700}
 td textarea{resize:none;overflow:hidden;min-height:60px;display:block}
 td input:focus,td select:focus,td textarea:focus,.pcard input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent);background:var(--sheet)}
 td.x{width:70px;text-align:center}
@@ -101,6 +103,15 @@ header #submitBtn.pending:disabled{opacity:.6;box-shadow:none;animation:none}
 header #submitBtn.done{background:#2e9e5b;border-color:#7be0a6;box-shadow:0 0 8px 1px rgba(76,195,138,.55);animation:none}
 @keyframes subglow{0%,100%{box-shadow:0 0 6px 1px rgba(255,82,82,.55)}50%{box-shadow:0 0 18px 6px rgba(255,82,82,.95)}}
 @media (prefers-reduced-motion:reduce){header #submitBtn.pending:not(:disabled){animation:none}}
+.seg{display:inline-flex}
+header .seg button{border-radius:0}
+header .seg button:first-child{border-radius:4px 0 0 4px}
+header .seg button:last-child{border-radius:0 4px 4px 0;border-left:0}
+header .seg button.on{background:#fff;color:#0b1f3a;font-weight:700}
+.badge{display:inline-block;padding:7px 10px;border-radius:4px;font-weight:700;border:1px solid var(--rule);background:var(--fixed);color:var(--ink)}
+.badge.day{border-color:#d9a400;background:color-mix(in srgb,#ffc107 20%,var(--sheet))}
+.badge.night{border-color:#4a5fb0;background:color-mix(in srgb,#5c6bc0 24%,var(--sheet))}
+.badge.sig{font-weight:500}
 #submsg{margin:14px;padding:10px 16px;border-radius:4px;border:1px solid var(--ok);color:var(--ok);font-weight:700}
 #submsg:empty{display:none}
 #submsg.closed{border-color:var(--red);color:var(--red)}
@@ -125,8 +136,10 @@ button.hit b{display:block;color:var(--navy)}
     <button id="prev" title="Previous day">&larr;</button>
     <input type="date" id="date">
     <button id="next" title="Next day">&rarr;</button>
+    <span class="seg"><button id="pd" type="button">☀️ Day</button><button id="pn" type="button">🌙 Night</button></span>
     <button id="today">Today</button>
     <button id="lock" disabled>Lock day</button>
+    <button id="handover" type="button" onclick="location.href='/summary.html'">Handover</button>
     <button id="submitBtn" disabled>Submit report</button>
     <span id="st"></span>
     <span id="prog"></span>
@@ -140,7 +153,7 @@ button.hit b{display:block;color:var(--navy)}
 <script>
 const FP=['Flash point','Freezing point'], CP=['C10%','C14%','PURITY'], PH=['PH'], NP=['NP'];
 const SECTIONS=[
- {id:'info',title:'Report Info',single:1,cols:[{k:'by',l:'Group'},{k:'shift',l:'Shift',o:['1ST DAY','2ND DAY','1ST NIGHT','2ND NIGHT']},{k:'sign',l:'Signature'}]},
+ {id:'info',title:'Report Info',single:1,cols:[{k:'by',l:'Group',o:'groups'},{k:'shift',l:'Shift',calc:'shift'},{k:'sign',l:'Signature',calc:'sign'}]},
  {id:'parameters',title:'1. Parameters',labelHead:'Parameter',groups:[{name:'',items:[{n:'U-100 Feed',u:'m3/hr'},{n:'100-PIC001',u:'Kg/cm2'},{n:'930_TK02',u:'m3/hr'},{n:'930_TK012A',u:'m3/hr'},{n:'930_TK012B',u:'m3/hr'},{n:'300-TK01',u:'m3/hr'},{n:'100-C1 SC',u:'m3/hr'},{n:'100-C2 SC',u:'m3/hr'},{n:'Total LKD',u:'m3/hr'},{n:'Mod-LKD',u:'m3/hr'},{n:'U-300 Capacity',u:'%'}]}],cols:[{k:'value',l:'Value'},{k:'unit',l:'Unit',fixed:1},{k:'notes',l:'Notes',w:'40%'}]},
  {id:'samples',title:'2. Lab results',labelHead:'Test',
   groups:[{name:'100-SN006',items:PH},{name:'100-SN008',items:FP},{name:'300-SN009',items:CP},{name:'300-SN001',items:NP},{name:'300-SN015',items:NP}],
@@ -153,7 +166,8 @@ const SECTIONS=[
 ];
 const $=s=>document.querySelector(s);
 const dateEl=$('#date'),st=$('#st'),main=$('#main'),msg=$('#msg');
-let db=null,subs=[],rows={},timers={},dirty={},current='';
+const DEFAULT_SCHEDULE={order:['A','B','D','C'],anchor:'2026-12-18'};
+let db=null,subs=[],rows={},timers={},dirty={},current='',curDate='',curPeriod='d',schedCfg=DEFAULT_SCHEDULE;
 
 function iso(d){const z=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())}
 function setStatus(t){st.textContent=t}
@@ -198,6 +212,7 @@ function setCell(secId,label,group,k,val){
   });
 }
 function derive(save){
+  updateInfoCells();
   const ch=recalc();
   ch.forEach(c=>setCell(c.sec,c.label,c.group,c.k,c.val));
   if(save)[...new Set(ch.map(c=>c.sec))].forEach(id=>{const sc=SECTIONS.find(x=>x.id===id);if(sc)queueSave(sc)});
@@ -275,14 +290,15 @@ function renderSec(sec){
     }
     const tr=document.createElement('tr');
     tr.dataset.lbl=row.label||'';tr.dataset.grp=row.group||'';
-    if(row.from){tr.className='carried';tr.title='Carried over from '+row.from}
+    if(row.from){tr.className='carried';tr.title='Carried over from '+keyLabel(row.from)}
     if(sec.groups){const lt=document.createElement('td');lt.className='lbl';lt.textContent=row.label;tr.appendChild(lt)}
     sec.cols.forEach(c=>{
+      if(c.calc){const ct=document.createElement('td');const bd=document.createElement('div');bd.className='badge';bd.dataset.calc=c.calc;ct.appendChild(bd);tr.appendChild(ct);return}
       if(c.fixed){const ft=document.createElement('td');ft.className='lbl';ft.textContent=row.unit||'';tr.appendChild(ft);return}
       const td=document.createElement('td');let el;
       if(c.o){
         el=document.createElement('select');
-        ['',...c.o].forEach(o=>{const op=document.createElement('option');op.value=o;op.textContent=o||'—';el.appendChild(op)});
+        ['',...(c.o==='groups'?groupOptions(row[c.k]):c.o)].forEach(o=>{const op=document.createElement('option');op.value=o;op.textContent=o||'—';el.appendChild(op)});
         el.value=row[c.k]||'';
       }else if(c.ta){el=document.createElement('textarea');el.value=row[c.k]||''}
       else{el=document.createElement('input');el.type=c.t||'text';el.value=row[c.k]||''}
@@ -306,7 +322,7 @@ function renderSec(sec){
   });
   body.querySelectorAll('textarea').forEach(fit);
   const car=(rows[sec.id]||[]).filter(r=>r.from),hint=document.querySelector('#'+sec.id+' .hint');
-  if(hint)hint.textContent=car.length?('\u21A9 '+car.length+' open item(s) carried over from '+car[0].from+' (marked in amber).'):'';
+  if(hint)hint.textContent=car.length?('\u21A9 '+car.length+' open item(s) carried over from '+keyLabel(car[0].from)+' (marked in amber).'):'';
   derive(false);
   updateCounts();
 }
@@ -330,11 +346,57 @@ async function save(sec){
   }catch(e){setStatus('Not saved');note('Could not save: you may need contributor access to edit this report.')}
 }
 
+function keyOf(d,p){return p==='n'?d+'-n':d}
+function parseKey(k){return {date:k.slice(0,10),period:k.endsWith('-n')?'n':'d'}}
+function addDays(d,n){const x=new Date(d+'T12:00:00');x.setDate(x.getDate()+n);return iso(x)}
+function prevKey(k){const q=parseKey(k);return q.period==='n'?keyOf(q.date,'d'):keyOf(addDays(q.date,-1),'n')}
+function keyLabel(k){const q=parseKey(k);return q.date+(q.period==='n'?' \u00B7 Night':' \u00B7 Day')}
+function cairoNow(){
+  const ps=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
+  const g=t=>ps.find(x=>x.type===t).value;
+  return {date:g('year')+'-'+g('month')+'-'+g('day'),hour:+g('hour')};
+}
+// Day report: 07:00-19:00. Night report: 19:00-07:00 next morning, filed under the date it started.
+function defaultReport(){const n=cairoNow();if(n.hour>=19)return{date:n.date,period:'n'};if(n.hour>=7)return{date:n.date,period:'d'};return{date:addDays(n.date,-1),period:'n'}}
+function groupOptions(cur){const l=schedCfg?schedCfg.order.slice():['A','B','C','D'];if(cur&&l.indexOf(cur)<0)l.push(cur);return l}
+function shiftCode(group){return(schedCfg&&group&&window.Schedule)?Schedule.shiftFor(schedCfg,curDate,curPeriod,group):''}
+function updateInfoCells(){
+  const r=(rows.info||[])[0];if(!r)return;
+  if(!r.by&&schedCfg&&!ro&&window.Schedule&&!document.body.classList.contains('viewer')){
+    r.by=Schedule.dutyFor(schedCfg,curDate,curPeriod).group;setCell('info','','','by',r.by);
+  }
+  const code=shiftCode(r.by);r.shift=code;
+  const sh=document.querySelector('#info [data-calc="shift"]');
+  if(sh){
+    sh.className='badge '+(curPeriod==='n'?'night':'day');
+    sh.textContent=(curPeriod==='n'?'\uD83C\uDF19 Night':'\u2600\uFE0F Day')+(code?' \u00B7 '+code:(r.by?(schedCfg?' \u00B7 not on schedule':' \u00B7 schedule not set'):''))+(r.by?' \u00B7 Group '+r.by:'');
+  }
+  const sg=document.querySelector('#info [data-calc="sign"]');
+  if(sg){
+    sg.className='badge sig';
+    if(submitState){
+      const w=new Date(submitState.at).toLocaleString('en-GB',{timeZone:'Africa/Cairo',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+      sg.textContent='\u270D '+(submitState.name||r.sign||'')+' \u00B7 '+w;
+    }else sg.textContent=r.sign?'\u270D '+r.sign:'\u270D Signed automatically with your name when you submit';
+  }
+}
+function loadSchedule(){
+  if(!db)return;
+  db.doc('config/schedule').onSnapshot(snap=>{
+    const d=snap.exists?snap.data():null;
+    schedCfg=(d&&Array.isArray(d.order)&&d.order.length&&d.anchor)?d:DEFAULT_SCHEDULE;
+    const sc=SECTIONS.find(x=>x.id==='info');if(sc)renderSec(sc);
+  },()=>{});
+}
+function setPeriodUi(){
+  document.getElementById('pd').classList.toggle('on',curPeriod==='d');
+  document.getElementById('pn').classList.toggle('on',curPeriod==='n');
+}
 function unsubscribe(){subs.forEach(f=>{try{f()}catch(e){}});subs=[]}
 
-function load(date){
+function load(date,period){
   SECTIONS.forEach(sec=>{if(dirty[sec.id]){clearTimeout(timers[sec.id]);save(sec)}});
-  unsubscribe();resetPhotos();current=date;dateEl.value=date;note('');setLong(date);lockState=null;submitState=null;subArmed=false;ro=false;document.body.classList.remove('ro');applyLock();
+  unsubscribe();resetPhotos();curDate=date;curPeriod=(period==='n'?'n':'d');current=keyOf(curDate,curPeriod);dateEl.value=curDate;note('');setLong(curDate);setPeriodUi();lockState=null;submitState=null;subArmed=false;ro=false;document.body.classList.remove('ro');applyLock();
   SECTIONS.forEach(sec=>{rows[sec.id]=init(sec);dirty[sec.id]=false;renderSec(sec)});
   if(!db){setStatus('Offline');return}
   setStatus('Loading…');subscribePhotos();subscribeLock();subscribeSubmit();
@@ -358,11 +420,13 @@ function load(date){
   });
 }
 
-function shift(n){const d=new Date(current+'T12:00:00');d.setDate(d.getDate()+n);load(iso(d))}
+function shift(n){load(addDays(curDate,n),curPeriod)}
 $('#prev').onclick=()=>shift(-1);
 $('#next').onclick=()=>shift(1);
-$('#today').onclick=()=>load(iso(new Date()));
-dateEl.onchange=()=>{if(dateEl.value)load(dateEl.value)};
+$('#today').onclick=()=>{const r=defaultReport();load(r.date,r.period)};
+$('#pd').onclick=()=>load(curDate,'d');
+$('#pn').onclick=()=>load(curDate,'n');
+dateEl.onchange=()=>{if(dateEl.value)load(dateEl.value,curPeriod)};
 
 let assetsApi=null,photoGrid=null,photoNote=null,photoBtn=null,photoUnsub=null;
 const cards={};
@@ -463,7 +527,7 @@ function updateCounts(){
     const has=r=>sec.cols.some(c=>!c.fixed&&c.k!=='notes'&&String(r[c.k]||'').trim());
     if(sec.groups||sec.single){
       let done,total;
-      if(sec.single){const r=rs[0]||{};const ks=sec.cols.map(c=>c.k);done=ks.filter(k=>String(r[k]||'').trim()).length;total=ks.length}
+      if(sec.single){const r=rs[0]||{};const ks=sec.cols.filter(c=>!c.calc).map(c=>c.k);done=ks.filter(k=>String(r[k]||'').trim()).length;total=ks.length}
       else{const fx=rs.filter(r=>!r.gid);done=fx.filter(has).length;total=fx.length}
       b.textContent=done+' / '+total+' filled';b.classList.toggle('done',total>0&&done===total);
       dn+=done;tt+=total;
@@ -476,16 +540,17 @@ function updateCounts(){
   const p=document.getElementById('prog');if(p)p.textContent=tt?('Completion '+Math.round(dn*100/tt)+'%'):'';
 }
 
-async function carryOver(date){
+async function carryOver(key){
   if(!db)return;
   const sec=SECTIONS.find(x=>x.id==='followup');
-  for(let i=1;i<=14;i++){
-    const d=new Date(date+'T12:00:00');d.setDate(d.getDate()-i);const pd=iso(d);
-    let snap;try{snap=await db.doc('reports/'+pd+'/sections/followup').get()}catch(e){return}
-    if(current!==date||dirty.followup)return;
+  let k=key;
+  for(let i=0;i<28;i++){
+    k=prevKey(k);
+    let snap;try{snap=await db.doc('reports/'+k+'/sections/followup').get()}catch(e){return}
+    if(current!==key||dirty.followup)return;
     if(snap.exists){
       const open=(snap.data().rows||[]).filter(r=>String(r.status||'')!=='Closed'&&(String(r.item||'').trim()||String(r.notes||'').trim()));
-      if(open.length){rows.followup=open.map(r=>({...blank(sec),...r,from:pd})).concat([blank(sec)]);renderSec(sec)}
+      if(open.length){const from=k;rows.followup=open.map(r=>({...blank(sec),...r,from})).concat([blank(sec)]);renderSec(sec)}
       return;
     }
   }
@@ -512,17 +577,17 @@ function svgChart(pts,dates,it){
     svg.appendChild(mk('line',{x1:L,x2:W-R,y1:yy,y2:yy,stroke:'var(--rule)'}));
     svg.appendChild(mk('text',{x:L-8,y:yy+4,'text-anchor':'end','font-size':12,fill:'var(--muted)'},String(+v.toFixed(2))));
   }
-  svg.appendChild(mk('text',{x:L,y:H-10,'font-size':12,fill:'var(--muted)'},dates[0]));
-  svg.appendChild(mk('text',{x:W-R,y:H-10,'text-anchor':'end','font-size':12,fill:'var(--muted)'},dates[dates.length-1]));
+  svg.appendChild(mk('text',{x:L,y:H-10,'font-size':12,fill:'var(--muted)'},keyLabel(dates[0])));
+  svg.appendChild(mk('text',{x:W-R,y:H-10,'text-anchor':'end','font-size':12,fill:'var(--muted)'},keyLabel(dates[dates.length-1])));
   svg.appendChild(mk('polyline',{points:pts.map(p=>x(p.d)+','+y(p.v)).join(' '),fill:'none',stroke:'var(--accent)','stroke-width':2.5}));
-  pts.forEach(p=>{const c=mk('circle',{cx:x(p.d),cy:y(p.v),r:4,fill:'var(--accent)'});c.appendChild(mk('title',{},p.d+': '+(+p.v.toFixed(3))+(it.unit?' '+it.unit:'')));svg.appendChild(c)});
+  pts.forEach(p=>{const c=mk('circle',{cx:x(p.d),cy:y(p.v),r:4,fill:'var(--accent)'});c.appendChild(mk('title',{},keyLabel(p.d)+': '+(+p.v.toFixed(3))+(it.unit?' '+it.unit:'')));svg.appendChild(c)});
   return svg;
 }
 async function drawTrend(it,days,out,btn){
   if(!db){out.textContent='Sign in to see trends.';return}
   btn.disabled=true;out.textContent='Loading\u2026';
-  const base=current||iso(new Date()),dates=[];
-  for(let i=days-1;i>=0;i--){const d=new Date(base+'T12:00:00');d.setDate(d.getDate()-i);dates.push(iso(d))}
+  const base=curDate||iso(new Date()),dates=[];
+  for(let i=days-1;i>=0;i--){const d=addDays(base,-i);dates.push(d,d+'-n')}
   const sec=SECTIONS.find(x=>x.id===it.sec);
   const vals=await Promise.all(dates.map(async d=>{
     try{
@@ -539,7 +604,7 @@ async function drawTrend(it,days,out,btn){
   out.innerHTML='';
   if(!pts.length){out.textContent='No numeric values for this item in the '+days+' days up to '+base+'.';return}
   const cap=document.createElement('div');cap.className='cap';
-  cap.textContent=it.text+' \u2014 daily average, '+dates[0]+' to '+dates[dates.length-1];
+  cap.textContent=it.text+' \u2014 value per report, '+keyLabel(dates[0])+' to '+keyLabel(dates[dates.length-1]);
   out.append(cap,svgChart(pts,dates,it));
 }
 async function exportMonth(ym,note,btn){
@@ -548,20 +613,20 @@ async function exportMonth(ym,note,btn){
   if(!dlApi){note.textContent='Saving files is not available in this view.';return}
   btn.disabled=true;note.textContent='Collecting reports\u2026';
   const [Y,M]=ym.split('-').map(Number),n=new Date(Y,M,0).getDate(),dates=[];
-  for(let i=1;i<=n;i++)dates.push(ym+'-'+String(i).padStart(2,'0'));
+  for(let i=1;i<=n;i++){const dd=ym+'-'+String(i).padStart(2,'0');dates.push(dd,dd+'-n')}
   const days=await Promise.all(dates.map(async d=>{
     try{const sn=await db.collection('reports/'+d+'/sections').get();const m={};sn.docs.forEach(x=>{m[x.id]=x.data().rows||[]});return [d,m]}catch(e){return [d,{}]}
   }));
   const wb=XLSX.utils.book_new();let any=false;
   const numKeys=['value','r1','r2','r3'];
   SECTIONS.forEach(sec=>{
-    const head=['Date'];
+    const head=['Date','Period'];
     if(sec.groups){if(sec.id==='samples')head.push('Sample');head.push(sec.labelHead||'Item')}
     sec.cols.forEach(c=>head.push(c.l));
     const aoa=[head];
     days.forEach(([d,m])=>(m[sec.id]||[]).forEach(r=>{
       if(!sec.cols.some(c=>!c.fixed&&String(r[c.k]||'').trim()))return;
-      const row=[d];
+      const row=[d.slice(0,10),d.endsWith('-n')?'Night':'Day'];
       if(sec.groups){if(sec.id==='samples')row.push(r.group||'');row.push(r.label||'')}
       sec.cols.forEach(c=>{const v=r[c.k]||'',nv=Number(String(v).replace(',','.'));row.push(numKeys.includes(c.k)&&v!==''&&isFinite(nv)?nv:v)});
       aoa.push(row);
@@ -630,7 +695,7 @@ async function runSearch(q,out,btn){
   btn.disabled=true;out.textContent='Searching\u2026';
   const set=new Set();
   try{const ix=await db.collection('days').get();ix.docs.forEach(d=>set.add(d.id))}catch(e){}
-  for(let i=0;i<60;i++){const d=new Date();d.setDate(d.getDate()-i);set.add(iso(d))}
+  for(let i=0;i<60;i++){const d=new Date();d.setDate(d.getDate()-i);set.add(iso(d));set.add(iso(d)+'-n')}
   const dates=[...set].sort().reverse(),hits=[],days=new Set();
   const match=t=>{const l=t.toLowerCase();return words.every(w=>l.indexOf(w)>=0)};
   for(let i=0;i<dates.length;i+=12){
@@ -660,13 +725,13 @@ async function runSearch(q,out,btn){
   const sum=document.createElement('div');sum.className='sum';
   if(!hits.length){sum.textContent='No matches found.';out.appendChild(sum);return}
   hits.sort((a,b)=>a.d<b.d?1:a.d>b.d?-1:0);
-  sum.textContent=hits.length+(hits.length===1?' match':' matches')+' in '+days.size+(days.size===1?' day':' days')+(hits.length>150?' (showing the first 150)':'');
+  sum.textContent=hits.length+(hits.length===1?' match':' matches')+' in '+days.size+(days.size===1?' report':' reports')+(hits.length>150?' (showing the first 150)':'');
   out.appendChild(sum);
   hits.slice(0,150).forEach(h=>{
     const b=document.createElement('button');b.className='hit';
-    const t=document.createElement('b');t.textContent=h.d+'  \u00B7  '+h.title;b.appendChild(t);
+    const t=document.createElement('b');t.textContent=keyLabel(h.d)+'  \u00B7  '+h.title;b.appendChild(t);
     const s=document.createElement('span');hl(s,h.text,words);b.appendChild(s);
-    b.onclick=()=>{load(h.d);setTimeout(()=>{const el=document.getElementById(h.secId);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},500)};
+    b.onclick=()=>{const pk=parseKey(h.d);load(pk.date,pk.period);setTimeout(()=>{const el=document.getElementById(h.secId);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},500)};
     out.appendChild(b);
   });
 }
@@ -747,12 +812,14 @@ async function submitReport(){
       const r=await fetch('/api/submit?date='+current,{method:'DELETE'});
       if(r.ok){submitState=null}else note('Could not reopen the report.');
     }else{
+      updateInfoCells();queueSave(SECTIONS.find(x=>x.id==='info'));
       for(const sec of SECTIONS){if(dirty[sec.id]){clearTimeout(timers[sec.id]);await save(sec)}}
       const m=/(\d+)%/.exec((document.getElementById('prog')||{}).textContent||'');
       const r=await fetch('/api/submit?date='+current,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pct:m?m[1]:''})});
       const j=await r.json().catch(()=>({}));
       if(j.submit)submitState=j.submit;
-      if(r.ok){note(j.notified===false?'The report was submitted, but the Telegram message could not be sent. Ask the administrator to check the notification settings.':'')}
+      if(r.ok&&j.summary){note('Report submitted. Opening the handover summary\u2026');setTimeout(()=>{location.href='/summary.html?id='+encodeURIComponent(j.summary)},1200)}
+      if(r.ok){if(!j.summary)note(j.notified===false?'The report was submitted, but the Telegram message could not be sent. Ask the administrator to check the notification settings.':'')}
       else if(j.error!=='already_submitted')note(j.error==='permission_denied'?'You cannot submit this day.':'Could not submit the report. Please try again.');
     }
   }catch(e){note('Could not submit the report. Please try again.')}
@@ -775,7 +842,7 @@ async function toggleLock(){
 document.getElementById('lock').onclick=toggleLock;
 claude.use('user').then(async u=>{userApi=u;if(u){myId=await u.id();isAdmin=!!(await u.canEdit())}applyLock()}).catch(()=>{});
 
-function setLong(d){const e=document.getElementById('dlong');if(e)e.textContent=new Date(d+'T12:00:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}
+function setLong(d){const e=document.getElementById('dlong');if(e)e.textContent=new Date(d+'T12:00:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'})+(curPeriod==='n'?'  \u00B7  \uD83C\uDF19 Night report':'  \u00B7  \u2600\uFE0F Day report')}
 function buildNav(){
   const nav=document.createElement('nav');nav.id='nav';
   SECTIONS.map(x=>[x.id,x.title.replace(/^\d+\.\s*/,'')]).concat([['photos','Photos & Videos'],['trends','Trends'],['export','Monthly Export'],['search','Search']]).forEach(([id,t])=>{
@@ -791,11 +858,11 @@ function buildNav(){
   }
 }
 build();buildPhotos();buildTools();buildNav();
-load(iso(new Date()));
+{const r0=defaultReport();load(r0.date,r0.period)}
 (async()=>{
   try{
     const c=await claude.use('db');
-    if(c){db=c;load(current);updatePhotoUi();applyLock()}else{setStatus('Offline');note('Shared saving is unavailable here. Sign in to claude.ai and open this page again.')}
+    if(c){db=c;load(curDate,curPeriod);loadSchedule();updatePhotoUi();applyLock()}else{setStatus('Offline');note('Shared saving is unavailable here. Sign in to claude.ai and open this page again.')}
   }catch(e){setStatus('Offline')}
 })();
 </script>
