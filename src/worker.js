@@ -81,6 +81,32 @@ async function notifyTelegram(env, text) {
     return r.ok;
   } catch (e) { return false; }
 }
+function addDays(d, n) { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
+const has = v => String(v == null ? '' : v).trim();
+const UPSERT = 'INSERT INTO docs(path,data,v) VALUES(?,?,1) ON CONFLICT(path) DO UPDATE SET data=excluded.data, v=docs.v+1';
+// Handover summary: every Action Taken and Maintenance entry of the 8 reports (4 days x Day+Night) ending with this 2ND NIGHT report.
+async function buildSummary(env, key, meta) {
+  const date = key.slice(0, 10), keys = [];
+  for (let i = 3; i >= 0; i--) { const d = addDays(date, -i); keys.push(d, d + '-n'); }
+  const secs = ['info', 'action', 'maintenance', 'followup'];
+  const res = await env.DB.batch(keys.flatMap(k => secs.map(s => env.DB.prepare('SELECT data FROM docs WHERE path=?').bind('reports/' + k + '/sections/' + s))));
+  const rowsOf = i => { const r = res[i].results[0]; if (!r) return []; try { return JSON.parse(r.data).rows || []; } catch (e) { return []; } };
+  const reports = keys.map((k, ki) => {
+    const info = rowsOf(ki * 4)[0] || {};
+    return {
+      key: k, date: k.slice(0, 10), period: k.endsWith('-n') ? 'n' : 'd', group: has(info.by), shift: has(info.shift),
+      actions: rowsOf(ki * 4 + 1).filter(r => has(r.action)).map(r => ({ action: has(r.action), status: has(r.status) })),
+      maintenance: rowsOf(ki * 4 + 2).filter(r => has(r.equipment) || has(r.work)).map(r => ({ equipment: has(r.equipment), work: has(r.work), type: has(r.type), by: has(r.by), status: has(r.status) }))
+    };
+  });
+  const follow = rowsOf((keys.length - 1) * 4 + 3).filter(r => has(r.status) !== 'Closed' && (has(r.item) || has(r.notes)))
+    .map(r => ({ item: has(r.item), owner: has(r.owner), status: has(r.status), notes: has(r.notes) }));
+  const doc = { id: key, group: meta.group, from: keys[0].slice(0, 10), to: date, by: meta.by, byName: meta.byName, at: meta.at, access: meta.access || [], reports, follow, builtAt: Date.now() };
+  await env.DB.prepare(UPSERT).bind('summaries/' + key, JSON.stringify(doc)).run();
+  return key;
+}
+const canSee = (d, u) => u.role === 'admin' || d.by === u.id || (d.access || []).includes(u.id);
+const canManage = (d, u) => u.role === 'admin' || d.by === u.id;
 async function createUser(env, id, name, role, password) {
   const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
   const hash = await hashPw(password, salt);
@@ -166,6 +192,7 @@ export default {
       if (p === '/api/doc' || p === '/api/col') {
         const dp = q.get('path') || '';
         if (!PATH_OK.test(dp) || dp.length > 200) return json({ error: 'bad path' }, 400);
+        if (/^summaries(\/|$)/.test(dp)) return json({ error: 'permission_denied' }, 403);
         if (p === '/api/col') {
           const r = await env.DB.prepare('SELECT path,data FROM docs WHERE path>=? AND path<? ORDER BY path').bind(dp + '/', dp + '0').all();
           return json({ docs: kids(r.results, dp).map(x => ({ id: x.path.slice(dp.length + 1), data: JSON.parse(x.data) })) });
@@ -174,7 +201,7 @@ export default {
           const r = await env.DB.prepare('SELECT data,v FROM docs WHERE path=?').bind(dp).first();
           return json(r ? { exists: true, data: JSON.parse(r.data), v: r.v } : { exists: false });
         }
-        if (user.role === 'viewer' || /\/meta\/submit$/.test(dp) || await lockedFor(env, user, dp)) return json({ error: 'permission_denied' }, 403);
+        if (user.role === 'viewer' || /\/meta\/submit$/.test(dp) || (/^config\//.test(dp) && user.role !== 'admin') || await lockedFor(env, user, dp)) return json({ error: 'permission_denied' }, 403);
         if (req.method === 'DELETE') { await env.DB.prepare('DELETE FROM docs WHERE path=?').bind(dp).run(); return json({ ok: true }); }
         if (req.method === 'PUT') {
           const b = await req.json();
@@ -193,10 +220,39 @@ export default {
         return json({ error: 'method' }, 405);
       }
 
+      if (p === '/api/userlist') return json({ users: (await env.DB.prepare('SELECT id,name FROM users ORDER BY name').all()).results });
+      if (p === '/api/summaries') {
+        const r = await env.DB.prepare('SELECT data FROM docs WHERE path>=? AND path<?').bind('summaries/', 'summaries0').all();
+        const list = r.results.map(x => JSON.parse(x.data)).filter(d => canSee(d, user)).sort((a, b) => b.at - a.at)
+          .map(d => ({ id: d.id, group: d.group, from: d.from, to: d.to, byName: d.byName, at: d.at, mine: canManage(d, user) }));
+        return json({ summaries: list });
+      }
+      if (p === '/api/summary' || p === '/api/summary-access' || p === '/api/summary-refresh') {
+        const id = q.get('id') || '';
+        if (!PATH_OK.test(id)) return json({ error: 'bad id' }, 400);
+        const row = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind('summaries/' + id).first();
+        if (!row) return json({ error: 'not found' }, 404);
+        const d = JSON.parse(row.data);
+        if (!canSee(d, user)) return json({ error: 'permission_denied' }, 403);
+        if (p === '/api/summary') return json({ ...d, canManage: canManage(d, user) });
+        if (!canManage(d, user)) return json({ error: 'permission_denied' }, 403);
+        if (p === '/api/summary-access' && req.method === 'PUT') {
+          const b = await req.json();
+          d.access = (Array.isArray(b.users) ? b.users : []).map(String).filter(x => ID_OK.test(x) && x !== d.by).slice(0, 60);
+          await env.DB.prepare(UPSERT).bind('summaries/' + id, JSON.stringify(d)).run();
+          return json({ ok: true, access: d.access });
+        }
+        if (p === '/api/summary-refresh' && post) {
+          await buildSummary(env, id, { group: d.group, by: d.by, byName: d.byName, at: d.at, access: d.access });
+          return json({ ok: true });
+        }
+        return json({ error: 'method' }, 405);
+      }
+
       // One request checks every live subscription of a page: cheap on the free plan.
       if (p === '/api/submit') {
         const date = q.get('date') || '';
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'bad date' }, 400);
+        if (!/^\d{4}-\d{2}-\d{2}(-n)?$/.test(date)) return json({ error: 'bad date' }, 400);
         const sp = 'reports/' + date + '/meta/submit';
         const cur = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind(sp).first();
         if (req.method === 'DELETE') {
@@ -214,13 +270,24 @@ export default {
           const pct = String(b.pct || '').replace(/[^\d]/g, '').slice(0, 3);
           const rec = { by: user.id, name: user.name, at: Date.now(), pct, group: String(row.by || '').slice(0, 40), shift: String(row.shift || '').slice(0, 20) };
           await env.DB.prepare('INSERT INTO docs(path,data,v) VALUES(?,?,1)').bind(sp, JSON.stringify(rec)).run();
+          // automatic signature: the name of whoever pressed Submit
+          const idoc = info ? JSON.parse(info.data) : {};
+          const irows = Array.isArray(idoc.rows) && idoc.rows.length ? idoc.rows : [{}];
+          irows[0].sign = user.name;
+          await env.DB.prepare(UPSERT).bind('reports/' + date + '/sections/info', JSON.stringify({ ...idoc, rows: irows })).run();
+          const period = date.endsWith('-n') ? 'n' : 'd';
+          let summary = null;
+          if (period === 'n' && rec.shift === '2ND NIGHT') {
+            const old = await env.DB.prepare('SELECT data FROM docs WHERE path=?').bind('summaries/' + date).first();
+            summary = await buildSummary(env, date, { group: rec.group, by: user.id, byName: user.name, at: rec.at, access: old ? (JSON.parse(old.data).access || []) : [] });
+          }
           const when = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(rec.at));
-          const text = '\u2705 \u062A\u0645 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u064A\u0648\u0645\u064A / Daily report submitted\n\uD83D\uDCC5 ' + date +
+          const text = '\u2705 \u062A\u0645 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u064A\u0648\u0645\u064A / Daily report submitted\n\uD83D\uDCC5 ' + date.slice(0, 10) + (period === 'n' ? ' \uD83C\uDF19 Night' : ' \u2600\uFE0F Day') +
             '\n\uD83D\uDC65 Group: ' + (rec.group || '-') + '  |  Shift: ' + (rec.shift || '-') +
             '\n\uD83D\uDCCA Completion: ' + (pct ? pct + '%' : '-') +
             '\n\u270D\uFE0F By: ' + user.name + '\n\uD83D\uDD52 ' + when + ' (Cairo)\n' + url.origin;
           const notified = await notifyTelegram(env, text);
-          return json({ ok: true, notified, submit: rec });
+          return json({ ok: true, notified, submit: rec, summary });
         }
         return json({ error: 'method' }, 405);
       }
@@ -233,7 +300,7 @@ export default {
 
       if (p === '/api/sync' && post) {
         const { subs } = await req.json();
-        if (!Array.isArray(subs) || subs.length > 40 || subs.some(s => !PATH_OK.test(String(s.path)))) return json({ error: 'bad request' }, 400);
+        if (!Array.isArray(subs) || subs.length > 40 || subs.some(s => !PATH_OK.test(String(s.path)) || /^summaries(\/|$)/.test(String(s.path)))) return json({ error: 'bad request' }, 400);
         const res = await env.DB.batch(subs.map(s => s.kind === 'doc'
           ? env.DB.prepare('SELECT data,v FROM docs WHERE path=?').bind(s.path)
           : env.DB.prepare('SELECT path,data,v FROM docs WHERE path>=? AND path<? ORDER BY path').bind(s.path + '/', s.path + '0')));
