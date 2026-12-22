@@ -131,6 +131,13 @@ button.hit b{display:block;color:var(--navy)}
 #instructions .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
 #instructions button{background:var(--accent);color:var(--accent-t);border-color:var(--accent);font-weight:700}
 .instr-text{white-space:pre-wrap;font-weight:700}
+.instr-text .imp{display:flex;gap:8px;align-items:flex-start;margin:4px 0;padding:8px 12px;border-radius:6px;border:1px solid color-mix(in srgb,var(--red) 35%,var(--sheet));background:color-mix(in srgb,var(--red) 10%,var(--sheet));color:var(--red)}
+.instr-text .imp svg{flex:none;margin-top:2px}
+#instructions h2::before{content:none}
+#instructions h2 svg{margin-right:8px;flex:none}
+#instructions .hidebtn{margin-left:auto;background:none;border:none;color:var(--muted);font-weight:500;font-size:13px;padding:2px 4px;cursor:pointer}
+#instructions.collapsed .instr{display:none}
+@media print{#instructions.collapsed .instr{display:block}#instructions .hidebtn{display:none}}
 .instr-meta{color:var(--muted);font-size:13px}
 @media (max-width:640px){header{padding:16px}main{padding:14px 8px 60px}}
 @media print{header,#nav,.add,.addbar,td.x,th.x,.gl button,.pcard .del{display:none}body{background:#fff;color:#000}section{break-inside:avoid}}
@@ -869,7 +876,13 @@ function canEditInstr(){return myRole==='admin'||myRole==='manager'}
 function fitBox(t){t.style.height='auto';t.style.height=Math.max(120,t.scrollHeight+2)+'px'}
 function buildInstructions(){
   const s=document.createElement('section');s.id='instructions';
-  const h=document.createElement('h2');h.textContent='Instructions';s.appendChild(h);
+  const h=document.createElement('h2');h.innerHTML=ICON_CLIP;
+  const ht=document.createElement('span');ht.textContent='Instructions';h.appendChild(ht);
+  const hb=document.createElement('button');hb.type='button';hb.className='hidebtn';h.appendChild(hb);s.appendChild(h);
+  const setHidden=v=>{s.classList.toggle('collapsed',v);hb.textContent=v?'Show \u25BE':'Hide \u25B4';hb.setAttribute('aria-expanded',String(!v))};
+  let hid=false;try{hid=localStorage.getItem('instrHidden')==='1'}catch(e){}
+  hb.onclick=()=>{const v=!s.classList.contains('collapsed');setHidden(v);try{localStorage.setItem('instrHidden',v?'1':'0')}catch(e){}};
+  setHidden(hid);
   const body=document.createElement('div');body.className='instr';s.appendChild(body);
   main.insertBefore(s,main.firstChild);
   renderInstructions();
@@ -887,7 +900,11 @@ function renderInstructions(){
     const row=document.createElement('div');row.className='row';
     const sv=document.createElement('button');sv.textContent='Save instructions';
     const st=document.createElement('span');st.className='instr-meta';st.textContent=meta;
-    ta.oninput=()=>{instrDirty=true;fitBox(ta);st.textContent='Not saved yet'};
+    const pvWrap=document.createElement('div');pvWrap.style.marginTop='10px';
+    const pvl=document.createElement('div');pvl.className='instr-meta';pvl.textContent='How it looks to everyone else (lines starting with ! are red):';
+    const pv=document.createElement('div');pv.className='instr-text';pvWrap.append(pvl,pv);
+    const upd=()=>{const has=/(^|\n)\s*!/.test(ta.value);pvWrap.style.display=has?'':'none';if(has)renderInstrText(pv,ta.value)};
+    ta.oninput=()=>{instrDirty=true;fitBox(ta);st.textContent='Not saved yet';upd()};
     sv.onclick=async()=>{
       sv.disabled=true;st.textContent='Saving\u2026';
       try{
@@ -896,17 +913,29 @@ function renderInstructions(){
       }catch(e){st.textContent='Could not save. Please try again.'}
       sv.disabled=false;
     };
-    row.append(sv,st);body.append(ta,row);fitBox(ta);
+    row.append(sv,st);body.append(ta,pvWrap,row);fitBox(ta);upd();
   }else{
     if(!text.trim()){s.style.display='none';return}
     s.style.display='';body.innerHTML='';
-    const d=document.createElement('div');d.className='instr-text';d.textContent=text;body.appendChild(d);
+    const d=document.createElement('div');d.className='instr-text';renderInstrText(d,text);body.appendChild(d);
     if(meta){const m=document.createElement('div');m.className='instr-meta';m.style.marginTop='8px';m.textContent=meta;body.appendChild(m)}
   }
 }
 function loadInstructions(){
   if(!db)return;
   db.doc('config/instructions').onSnapshot(snap=>{instr=snap.exists?snap.data():null;renderInstructions()},()=>{});
+}
+const ICON_WARN='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636-2.87l-8.106-13.536a1.914 1.914 0 0 0-3.274 0z"/><path d="M12 16h.01"/></svg>';
+const ICON_CLIP='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="M9 3m0 2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v0a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2z"/><path d="M9 12h.01"/><path d="M13 12h2"/><path d="M9 16h.01"/><path d="M13 16h2"/></svg>';
+// A line that starts with ! is an important instruction: the ! is hidden and the line is shown as a red warning box.
+function renderInstrText(box,text){
+  box.innerHTML='';
+  String(text).split('\n').forEach(line=>{
+    const d=document.createElement('div'),m=/^\s*!+\s*(.*)$/.exec(line);
+    if(m){d.className='imp';d.innerHTML=ICON_WARN;const sp=document.createElement('span');sp.textContent=m[1];d.appendChild(sp)}else d.textContent=line;
+    if(!d.textContent&&!m)d.style.minHeight='1.4em';
+    box.appendChild(d);
+  });
 }
 function buildNav(){
   const nav=document.createElement('nav');nav.id='nav';
