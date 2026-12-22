@@ -160,8 +160,8 @@ const SECTIONS=[
   optional:[{name:'Flash point & Freezing point',items:FP},{name:'PH',items:PH},{name:'C10%, C14% & PURITY',items:CP},{name:'NP',items:NP}],
   cols:[{k:'r1',l:'1'},{k:'r2',l:'2'},{k:'r3',l:'3'}]},
  {id:'action',title:'3. Action Taken',cols:[{k:'action',l:'Action taken',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
- {id:'maintenance',title:'4. Maintenance',cols:[{k:'equipment',l:'Equipment'},{k:'work',l:'Work done'},{k:'type',l:'Type',o:['Preventive','Corrective','Inspection']},{k:'by',l:'By'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
- {id:'followup',title:'5. Following Up',cols:[{k:'item',l:'Item'},{k:'owner',l:'Responsible'},{k:'status',l:'Status',o:['Open','In progress','Closed']},{k:'notes',l:'Notes'}]},
+ {id:'maintenance',title:'4. Maintenance',cols:[{k:'work',l:'Maintenance done',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
+ {id:'followup',title:'5. Following Up',cols:[{k:'item',l:'Follow-up item',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Closed']}]},
  {id:'calculations',title:'6. Calculations',labelHead:'Calculation',groups:[{name:'',items:[{n:'NP AVG',u:'m3/hr'},{n:'Recovery',u:'%'}]}],cols:[{k:'value',l:'Value'},{k:'unit',l:'Unit',fixed:1},{k:'notes',l:'Notes'}]}
 ];
 const $=s=>document.querySelector(s);
@@ -219,9 +219,23 @@ function derive(save){
 }
 function fixedRows(sec){const out=[];sec.groups.forEach(g=>g.items.forEach(it=>{const r=blank(sec);const o=typeof it==='string'?{n:it}:it;r.group=g.name||'';r.label=o.n;if(o.u)r.unit=o.u;out.push(r)}));return out}
 function init(sec){return sec.groups?fixedRows(sec):sec.single?[blank(sec)]:[blank(sec),blank(sec),blank(sec)]}
+// Older entries had extra columns (equipment, type, by / responsible, notes). Fold them into the single text.
+function legacy(sec,x){
+  if(x._m)return x;
+  if(sec.id==='maintenance'&&(x.equipment||x.type||x.by)){
+    let w=[x.equipment,x.work].filter(Boolean).join(': ');
+    const m=[x.type,x.by].filter(Boolean).join(', ');if(m)w+=' ['+m+']';
+    return {...x,work:w,equipment:'',type:'',by:'',_m:1};
+  }
+  if(sec.id==='followup'&&(x.owner||x.notes)){
+    let t=String(x.item||'');if(x.owner)t+=' ('+x.owner+')';if(x.notes)t+=' - '+x.notes;
+    return {...x,item:t.trim(),owner:'',notes:'',_m:1};
+  }
+  return x;
+}
 function fromSaved(sec,saved){
   saved=saved||[];
-  if(!sec.groups){const r=saved.map(x=>({...blank(sec),...x}));return r.length?r:[blank(sec)]}
+  if(!sec.groups){const r=saved.map(x=>({...blank(sec),...legacy(sec,x)}));return r.length?r:[blank(sec)]}
   const m={};saved.filter(x=>!x.gid).forEach(x=>{const lb=x.label==='Freeze point'?'Freezing point':x.label;m[(x.group||'')+'|'+lb]=x});
   const fixed=fixedRows(sec).map(r=>({...r,...(m[r.group+'|'+r.label]||{}),group:r.group,label:r.label,...(r.unit?{unit:r.unit}:{})}));
   const extra=saved.filter(x=>x.gid).map(x=>({...blank(sec),...x,...(x.label==='Freeze point'?{label:'Freezing point'}:{})}));
@@ -550,7 +564,7 @@ async function carryOver(key){
     if(current!==key||dirty.followup)return;
     if(snap.exists){
       const open=(snap.data().rows||[]).filter(r=>String(r.status||'')!=='Closed'&&(String(r.item||'').trim()||String(r.notes||'').trim()));
-      if(open.length){const from=k;rows.followup=open.map(r=>({...blank(sec),...r,from})).concat([blank(sec)]);renderSec(sec)}
+      if(open.length){const from=k;rows.followup=open.map(r=>({...blank(sec),...legacy(sec,r),from})).concat([blank(sec)]);renderSec(sec)}
       return;
     }
   }
@@ -624,7 +638,7 @@ async function exportMonth(ym,note,btn){
     if(sec.groups){if(sec.id==='samples')head.push('Sample');head.push(sec.labelHead||'Item')}
     sec.cols.forEach(c=>head.push(c.l));
     const aoa=[head];
-    days.forEach(([d,m])=>(m[sec.id]||[]).forEach(r=>{
+    days.forEach(([d,m])=>(m[sec.id]||[]).map(z=>legacy(sec,z)).forEach(r=>{
       if(!sec.cols.some(c=>!c.fixed&&String(r[c.k]||'').trim()))return;
       const row=[d.slice(0,10),d.endsWith('-n')?'Night':'Day'];
       if(sec.groups){if(sec.id==='samples')row.push(r.group||'');row.push(r.label||'')}
@@ -704,7 +718,7 @@ async function runSearch(q,out,btn){
         const sn=await db.collection('reports/'+d+'/sections').get();
         sn.docs.forEach(x=>{
           const sec=SECTIONS.find(s=>s.id===x.id);if(!sec)return;
-          (x.data().rows||[]).forEach(r=>{
+          (x.data().rows||[]).map(z=>legacy(sec,z)).forEach(r=>{
             if(!sec.cols.some(c=>!c.fixed&&String(r[c.k]||'').trim()))return;
             const parts=[];
             if(r.group)parts.push(r.group);

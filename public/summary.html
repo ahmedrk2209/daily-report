@@ -127,9 +127,10 @@ async function openSummary(id){
   const fu=el('section');fu.appendChild(el('h2','','Open follow-up items'));
   if(!d.follow.length)fu.appendChild(el('div','muted','None.'));
   else{
-    const t=el('table');t.innerHTML='<thead><tr><th>Item</th><th>Responsible</th><th>Status</th><th>Notes</th></tr></thead>';
+    const ho=d.follow.some(f=>f.owner),hn=d.follow.some(f=>f.notes);
+    const t=el('table');t.innerHTML='<thead><tr><th>Item</th>'+(ho?'<th>Responsible</th>':'')+'<th>Status</th>'+(hn?'<th>Notes</th>':'')+'</tr></thead>';
     const tb=el('tbody');
-    d.follow.forEach(f=>{const tr=el('tr');[f.item,f.owner,f.status,f.notes].forEach((v,i)=>{const td=el('td',i===2?'st '+(v||'').split(' ')[0]:'',v);tr.appendChild(td)});tb.appendChild(tr)});
+    d.follow.forEach(f=>{const tr=el('tr');tr.appendChild(el('td','',f.item));if(ho)tr.appendChild(el('td','',f.owner));tr.appendChild(el('td','st '+(f.status||'').split(' ')[0],f.status));if(hn)tr.appendChild(el('td','',f.notes));tb.appendChild(tr)});
     t.appendChild(tb);fu.appendChild(t);
   }
   box.appendChild(fu);
@@ -144,7 +145,7 @@ async function openSummary(id){
     const b=el('div','b');
     if(!r.actions.length&&!r.maintenance.length)b.appendChild(el('div','muted','Nothing recorded.'));
     if(r.actions.length){b.appendChild(el('h3','','Action taken'));const u=el('ul');r.actions.forEach(a=>{const li=el('li','',a.action);if(a.status)li.appendChild(el('span','st '+a.status.split(' ')[0],'  ['+a.status+']'));u.appendChild(li)});b.appendChild(u)}
-    if(r.maintenance.length){b.appendChild(el('h3','','Maintenance'));const u=el('ul');r.maintenance.forEach(m=>{const li=el('li','',[m.equipment,m.work].filter(Boolean).join(': '));const meta=[m.type,m.by,m.status].filter(Boolean).join(', ');if(meta)li.appendChild(el('span','muted','  ['+meta+']'));u.appendChild(li)});b.appendChild(u)}
+    if(r.maintenance.length){b.appendChild(el('h3','','Maintenance'));const u=el('ul');r.maintenance.forEach(m=>{const li=el('li','',[m.equipment,m.work].filter(Boolean).join(': '));const meta=[m.type,m.by].filter(Boolean).join(', ');if(meta)li.appendChild(el('span','muted','  ['+meta+']'));if(m.status)li.appendChild(el('span','st '+m.status.split(' ')[0],'  ['+m.status+']'));u.appendChild(li)});b.appendChild(u)}
     w.appendChild(b);rs.appendChild(w);
   });
   box.appendChild(rs);
