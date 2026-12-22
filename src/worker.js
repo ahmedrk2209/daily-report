@@ -96,7 +96,7 @@ async function buildSummary(env, key, meta) {
     return {
       key: k, date: k.slice(0, 10), period: k.endsWith('-n') ? 'n' : 'd', group: has(info.by), shift: has(info.shift),
       actions: rowsOf(ki * 4 + 1).filter(r => has(r.action)).map(r => ({ action: has(r.action), status: has(r.status) })),
-      maintenance: rowsOf(ki * 4 + 2).filter(r => has(r.equipment) || has(r.work)).map(r => ({ equipment: has(r.equipment), work: has(r.work), type: has(r.type), by: has(r.by), status: has(r.status) }))
+      maintenance: rowsOf(ki * 4 + 2).filter(r => has(r.equipment) || has(r.work)).map(r => ({ equipment: '', work: [has(r.equipment), has(r.work)].filter(Boolean).join(': '), type: has(r.type), by: has(r.by), status: has(r.status) }))
     };
   });
   const follow = rowsOf((keys.length - 1) * 4 + 3).filter(r => has(r.status) !== 'Closed' && (has(r.item) || has(r.notes)))
