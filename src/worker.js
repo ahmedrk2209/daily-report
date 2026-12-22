@@ -105,6 +105,8 @@ async function buildSummary(env, key, meta) {
   await env.DB.prepare(UPSERT).bind('summaries/' + key, JSON.stringify(doc)).run();
   return key;
 }
+// viewers and managers can read everything but cannot write reports
+const RO = u => u.role === 'viewer' || u.role === 'manager';
 const canSee = (d, u) => u.role === 'admin' || d.by === u.id || (d.access || []).includes(u.id);
 const canManage = (d, u) => u.role === 'admin' || d.by === u.id;
 async function createUser(env, id, name, role, password) {
@@ -176,7 +178,7 @@ export default {
         if (req.method === 'GET') return json({ users: (await env.DB.prepare('SELECT id,name,role FROM users ORDER BY id').all()).results });
         if (post) {
           const b = await req.json(), id = String(b.id || '').toLowerCase().trim(), role = b.role;
-          if (!ID_OK.test(id) || !['admin', 'writer', 'viewer'].includes(role) || String(b.password || '').length < 6) return json({ error: 'Username: 2-30 letters/numbers. Password: at least 6 characters.' }, 400);
+          if (!ID_OK.test(id) || !['admin', 'manager', 'writer', 'viewer'].includes(role) || String(b.password || '').length < 6) return json({ error: 'Username: 2-30 letters/numbers. Password: at least 6 characters.' }, 400);
           if (id === user.id && role !== 'admin') return json({ error: 'You cannot remove your own admin role.' }, 400);
           await createUser(env, id, String(b.name || id).slice(0, 60), role, String(b.password));
           return json({ ok: true });
@@ -201,7 +203,8 @@ export default {
           const r = await env.DB.prepare('SELECT data,v FROM docs WHERE path=?').bind(dp).first();
           return json(r ? { exists: true, data: JSON.parse(r.data), v: r.v } : { exists: false });
         }
-        if (user.role === 'viewer' || /\/meta\/submit$/.test(dp) || (/^config\//.test(dp) && user.role !== 'admin') || await lockedFor(env, user, dp)) return json({ error: 'permission_denied' }, 403);
+        const isCfg = /^config\//.test(dp);
+        if (isCfg ? (user.role !== 'admin' || dp === 'config/instructions') : (RO(user) || /\/meta\/submit$/.test(dp) || await lockedFor(env, user, dp))) return json({ error: 'permission_denied' }, 403);
         if (req.method === 'DELETE') { await env.DB.prepare('DELETE FROM docs WHERE path=?').bind(dp).run(); return json({ ok: true }); }
         if (req.method === 'PUT') {
           const b = await req.json();
@@ -220,6 +223,13 @@ export default {
         return json({ error: 'method' }, 405);
       }
 
+      if (p === '/api/instructions' && req.method === 'PUT') {
+        if (user.role !== 'admin' && user.role !== 'manager') return json({ error: 'permission_denied' }, 403);
+        const b = await req.json().catch(() => ({}));
+        const text = String(b.text == null ? '' : b.text).slice(0, 6000);
+        await env.DB.prepare(UPSERT).bind('config/instructions', JSON.stringify({ text, by: user.name, at: Date.now() })).run();
+        return json({ ok: true });
+      }
       if (p === '/api/userlist') return json({ users: (await env.DB.prepare('SELECT id,name FROM users ORDER BY name').all()).results });
       if (p === '/api/summaries') {
         const r = await env.DB.prepare('SELECT data FROM docs WHERE path>=? AND path<?').bind('summaries/', 'summaries0').all();
@@ -261,7 +271,7 @@ export default {
           return json({ ok: true });
         }
         if (post) {
-          if (user.role === 'viewer') return json({ error: 'permission_denied' }, 403);
+          if (RO(user)) return json({ error: 'permission_denied' }, 403);
           if (cur) return json({ error: 'already_submitted', submit: JSON.parse(cur.data) }, 409);
           if (await lockedFor(env, user, 'reports/' + date + '/sections/x')) return json({ error: 'permission_denied' }, 403);
           const b = await req.json().catch(() => ({}));
@@ -319,7 +329,7 @@ export default {
       }
 
       if (p === '/api/upload' && post) {
-        if (user.role === 'viewer') return json({ error: 'permission_denied' }, 403);
+        if (RO(user)) return json({ error: 'permission_denied' }, 403);
         if (!env.MEDIA) return json({ error: 'media_disabled' }, 501);
         const type = q.get('type') || '', size = +req.headers.get('Content-Length') || 0;
         if (!/^(image|video)\/[\w.+\-]+$/.test(type)) return json({ error: 'unsupported_type' }, 415);
