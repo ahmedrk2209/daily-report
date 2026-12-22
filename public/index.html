@@ -125,6 +125,13 @@ body.ro .del,body.ro .add,body.ro #samples .addbar,body.ro #photos .addbar{displ
 button.hit{display:block;text-align:left;width:100%;padding:10px 12px}
 button.hit b{display:block;color:var(--navy)}
 .hit mark{background:#ffe08a;color:#14202e;padding:0 2px;border-radius:2px}
+#instructions .instr{padding:12px 14px}
+#instructions textarea{width:100%;min-height:120px;padding:9px 10px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font:inherit;font-weight:700;resize:vertical;display:block}
+#instructions textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent);background:var(--sheet)}
+#instructions .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+#instructions button{background:var(--accent);color:var(--accent-t);border-color:var(--accent);font-weight:700}
+.instr-text{white-space:pre-wrap;font-weight:700}
+.instr-meta{color:var(--muted);font-size:13px}
 @media (max-width:640px){header{padding:16px}main{padding:14px 8px 60px}}
 @media print{header,#nav,.add,.addbar,td.x,th.x,.gl button,.pcard .del{display:none}body{background:#fff;color:#000}section{break-inside:avoid}}
 </style>
@@ -159,10 +166,10 @@ const SECTIONS=[
   groups:[{name:'100-SN006',items:PH},{name:'100-SN008',items:FP},{name:'300-SN009',items:CP},{name:'300-SN001',items:NP},{name:'300-SN015',items:NP}],
   optional:[{name:'Flash point & Freezing point',items:FP},{name:'PH',items:PH},{name:'C10%, C14% & PURITY',items:CP},{name:'NP',items:NP}],
   cols:[{k:'r1',l:'1'},{k:'r2',l:'2'},{k:'r3',l:'3'}]},
- {id:'action',title:'3. Action Taken',cols:[{k:'action',l:'Action taken',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
- {id:'maintenance',title:'4. Maintenance',cols:[{k:'work',l:'Maintenance done',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
- {id:'followup',title:'5. Following Up',cols:[{k:'item',l:'Follow-up item',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Closed']}]},
- {id:'calculations',title:'6. Calculations',labelHead:'Calculation',groups:[{name:'',items:[{n:'NP AVG',u:'m3/hr'},{n:'Recovery',u:'%'}]}],cols:[{k:'value',l:'Value'},{k:'unit',l:'Unit',fixed:1},{k:'notes',l:'Notes'}]}
+ {id:'calculations',title:'3. Calculations',labelHead:'Calculation',groups:[{name:'',items:[{n:'NP AVG',u:'m3/hr'},{n:'Recovery',u:'%'}]}],cols:[{k:'value',l:'Value'},{k:'unit',l:'Unit',fixed:1},{k:'notes',l:'Notes'}]},
+ {id:'action',title:'4. Action Taken',cols:[{k:'action',l:'Action taken',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
+ {id:'maintenance',title:'5. Maintenance',cols:[{k:'work',l:'Maintenance done',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Done']}]},
+ {id:'followup',title:'6. Following Up',cols:[{k:'item',l:'Follow-up item',ta:1,w:'82%'},{k:'status',l:'Status',o:['Open','In progress','Closed']}]},
 ];
 const $=s=>document.querySelector(s);
 const dateEl=$('#date'),st=$('#st'),main=$('#main'),msg=$('#msg');
@@ -857,9 +864,53 @@ document.getElementById('lock').onclick=toggleLock;
 claude.use('user').then(async u=>{userApi=u;if(u){myId=await u.id();isAdmin=!!(await u.canEdit())}applyLock()}).catch(()=>{});
 
 function setLong(d){const e=document.getElementById('dlong');if(e)e.textContent=new Date(d+'T12:00:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'})+(curPeriod==='n'?'  \u00B7  \uD83C\uDF19 Night report':'  \u00B7  \u2600\uFE0F Day report')}
+let instr=null,myRole='',instrDirty=false;
+function canEditInstr(){return myRole==='admin'||myRole==='manager'}
+function fitBox(t){t.style.height='auto';t.style.height=Math.max(120,t.scrollHeight+2)+'px'}
+function buildInstructions(){
+  const s=document.createElement('section');s.id='instructions';
+  const h=document.createElement('h2');h.textContent='Instructions';s.appendChild(h);
+  const body=document.createElement('div');body.className='instr';s.appendChild(body);
+  main.insertBefore(s,main.firstChild);
+  renderInstructions();
+}
+// One box shown at the top of every report. Managers write in it; everyone else only reads it.
+function renderInstructions(){
+  const s=document.getElementById('instructions');if(!s)return;
+  const body=s.querySelector('.instr'),text=(instr&&instr.text)||'';
+  const meta=(instr&&instr.by)?'Updated by '+instr.by+' on '+new Date(instr.at).toLocaleDateString('en-GB',{timeZone:'Africa/Cairo',day:'2-digit',month:'short',year:'numeric'}):'';
+  if(canEditInstr()){
+    if(instrDirty||(document.activeElement&&body.contains(document.activeElement)))return;
+    body.innerHTML='';s.style.display='';
+    const ta=document.createElement('textarea');ta.value=text;ta.placeholder='Write the instructions that every report should show here\u2026';
+    ta.setAttribute('aria-label','Instructions');
+    const row=document.createElement('div');row.className='row';
+    const sv=document.createElement('button');sv.textContent='Save instructions';
+    const st=document.createElement('span');st.className='instr-meta';st.textContent=meta;
+    ta.oninput=()=>{instrDirty=true;fitBox(ta);st.textContent='Not saved yet'};
+    sv.onclick=async()=>{
+      sv.disabled=true;st.textContent='Saving\u2026';
+      try{
+        const r=await fetch('/api/instructions',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:ta.value})});
+        if(r.ok){instrDirty=false;st.textContent='Saved \u2713'}else st.textContent='Could not save. Please try again.';
+      }catch(e){st.textContent='Could not save. Please try again.'}
+      sv.disabled=false;
+    };
+    row.append(sv,st);body.append(ta,row);fitBox(ta);
+  }else{
+    if(!text.trim()){s.style.display='none';return}
+    s.style.display='';body.innerHTML='';
+    const d=document.createElement('div');d.className='instr-text';d.textContent=text;body.appendChild(d);
+    if(meta){const m=document.createElement('div');m.className='instr-meta';m.style.marginTop='8px';m.textContent=meta;body.appendChild(m)}
+  }
+}
+function loadInstructions(){
+  if(!db)return;
+  db.doc('config/instructions').onSnapshot(snap=>{instr=snap.exists?snap.data():null;renderInstructions()},()=>{});
+}
 function buildNav(){
   const nav=document.createElement('nav');nav.id='nav';
-  SECTIONS.map(x=>[x.id,x.title.replace(/^\d+\.\s*/,'')]).concat([['photos','Photos & Videos'],['trends','Trends'],['export','Monthly Export'],['search','Search']]).forEach(([id,t])=>{
+  [['instructions','Instructions']].concat(SECTIONS.map(x=>[x.id,x.title.replace(/^\d+\.\s*/,'')])).concat([['photos','Photos & Videos'],['trends','Trends'],['export','Monthly Export'],['search','Search']]).forEach(([id,t])=>{
     const a=document.createElement('a');a.href='#'+id;a.textContent=t;
     a.onclick=e=>{e.preventDefault();document.getElementById(id).scrollIntoView({behavior:'smooth',block:'start'})};
     nav.appendChild(a);
@@ -871,12 +922,13 @@ function buildNav(){
     Object.keys(links).forEach(id=>{const el=document.getElementById(id);if(el)io.observe(el)});
   }
 }
-build();buildPhotos();buildTools();buildNav();
+build();buildInstructions();buildPhotos();buildTools();buildNav();
+fetch('/api/me').then(r=>r.ok?r.json():null).then(m=>{if(m){myRole=m.role;renderInstructions()}}).catch(()=>{});
 {const r0=defaultReport();load(r0.date,r0.period)}
 (async()=>{
   try{
     const c=await claude.use('db');
-    if(c){db=c;load(curDate,curPeriod);loadSchedule();updatePhotoUi();applyLock()}else{setStatus('Offline');note('Shared saving is unavailable here. Sign in to claude.ai and open this page again.')}
+    if(c){db=c;load(curDate,curPeriod);loadSchedule();loadInstructions();updatePhotoUi();applyLock()}else{setStatus('Offline');note('Shared saving is unavailable here. Sign in to claude.ai and open this page again.')}
   }catch(e){setStatus('Offline')}
 })();
 </script>

@@ -35,7 +35,7 @@ button.d{background:none;color:var(--red);padding:4px 8px}
     <label for="id">Username (lowercase letters, numbers, . _ -)</label><input id="id" autocomplete="off">
     <label for="nm">Display name</label><input id="nm" autocomplete="off">
     <label for="rl">Role</label>
-    <select id="rl"><option value="writer">writer - fills in reports</option><option value="viewer">viewer - read only (managers)</option><option value="admin">admin - everything</option></select>
+    <select id="rl"><option value="writer">writer - fills in reports</option><option value="manager">manager - read only, and writes the instructions</option><option value="viewer">viewer - read only</option><option value="admin">admin - everything</option></select>
     <label for="pw">Password (at least 6 characters)</label><input id="pw" type="password" autocomplete="new-password">
     <p class="hint">Using an existing username replaces that person's password and role.</p>
     <p><button id="save">Save user</button></p>

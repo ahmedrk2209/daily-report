@@ -79,7 +79,7 @@
       const me = await getMe();
       if (name === 'db') return db;
       if (name === 'assets') {
-        if (me.role === 'viewer') return null;
+        if (me.role === 'viewer' || me.role === 'manager') return null;
         if (mediaOn === null) { try { mediaOn = (await (await fetch('/api/status')).json()).media; } catch (e) { mediaOn = false; } }
         return mediaOn ? assets : null;
       }
@@ -104,7 +104,7 @@
         b.onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login.html'; };
         bar.appendChild(b);
       }
-      if (me.role === 'viewer') {
+      if (me.role === 'viewer' || me.role === 'manager') {
         document.body.classList.add('viewer');
         new MutationObserver(() => document.querySelectorAll('td input,td select,td textarea,.pcard input').forEach(e => { e.disabled = true; }))
           .observe(document.body, { childList: true, subtree: true });
