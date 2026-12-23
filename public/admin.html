@@ -5,8 +5,8 @@
 <title>Users - Daily Work Report</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-:root{--bg:#e8ecf1;--sheet:#fff;--ink:#14202e;--muted:#5b6b7e;--rule:#c9d2dd;--red:#c62828;--accent:#1f5fbf}
-@media (prefers-color-scheme:dark){:root{--bg:#0e141c;--sheet:#161e29;--ink:#e8edf3;--muted:#93a1b3;--rule:#2c3a4b;--red:#ff6b6b;--accent:#6aa3ff}}
+:root{--bg:#e8ecf1;--sheet:#fff;--ink:#14202e;--muted:#5b6b7e;--rule:#c9d2dd;--red:#c62828;--accent:#1f5fbf;--ok:#1a7f4b}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141c;--sheet:#161e29;--ink:#e8edf3;--muted:#93a1b3;--rule:#2c3a4b;--red:#ff6b6b;--accent:#6aa3ff;--ok:#4cc38a}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:760px;margin:0 auto;padding:20px 14px 60px}
@@ -51,6 +51,16 @@ button.d{background:none;color:var(--red);padding:4px 8px}
     <p><button id="schSave">Save schedule</button></p>
     <div id="schMsg" role="status"></div>
     <table id="prev" style="margin-top:10px"><thead><tr><th>Date</th><th>Day shift</th><th>Night shift</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section>
+    <h2>Backup</h2>
+    <p class="hint">Downloads every report, the instructions, the shift schedule and the list of accounts in one file. Passwords, photos and videos are not inside it. Keep the file somewhere safe.</p>
+    <p><button id="bk">Download backup</button> <span id="bkm" class="hint"></span></p>
+  </section>
+  <section>
+    <h2>Recent sign-ins</h2>
+    <p class="hint">Five wrong passwords in a row lock that username for 15 minutes.</p>
+    <table id="lg"><thead><tr><th>Time (Cairo)</th><th>User</th><th>Result</th></tr></thead><tbody></tbody></table>
   </section>
   <section>
     <h2>Telegram notifications</h2>
@@ -115,6 +125,33 @@ $('schSave').onclick=async()=>{
   const r=await fetch('/api/doc?path=config%2Fschedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:c})});
   $('schMsg').textContent=r.ok?'Saved. New reports now use this schedule.':'Could not save (administrators only).';
 };
+function bkLast(){try{const t=localStorage.getItem('lastBackup');$('bkm').textContent=t?'Last backup from this device: '+new Date(+t).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'No backup downloaded from this device yet.'}catch(e){}}
+bkLast();
+$('bk').onclick=async()=>{
+  $('bkm').textContent='Preparing\u2026';
+  try{
+    const r=await fetch('/api/backup');
+    if(!r.ok){$('bkm').textContent='Could not create the backup (administrators only).';return}
+    const blob=await r.blob(),a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download='daily-report-backup-'+new Date().toISOString().slice(0,10)+'.json';
+    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+    try{localStorage.setItem('lastBackup',String(Date.now()))}catch(e){}
+    bkLast();
+  }catch(e){$('bkm').textContent='Could not reach the server.'}
+};
+(async()=>{
+  try{
+    const j=await (await fetch('/api/logins')).json();
+    const tb=document.querySelector('#lg tbody');tb.innerHTML='';
+    (j.logins||[]).forEach(x=>{
+      const tr=document.createElement('tr');
+      const w=new Date(x.t).toLocaleString('en-GB',{timeZone:'Africa/Cairo',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+      const rs=x.ok===1?['Signed in','var(--ok)']:x.ok===2?['Blocked (too many attempts)','var(--red)']:['Wrong password','var(--red)'];
+      [w,x.u,rs[0]].forEach((t,i)=>{const td=document.createElement('td');td.textContent=t;if(i===2){td.style.color=rs[1];td.style.fontWeight='700'}tr.appendChild(td)});
+      tb.appendChild(tr);
+    });
+  }catch(e){}
+})();
 $('tg').onclick=async()=>{
   $('tgr').textContent='Sending...';
   try{
