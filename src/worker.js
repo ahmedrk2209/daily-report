@@ -8,7 +8,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS docs(path TEXT PRIMARY KEY, data TEXT NOT NULL, v INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, type TEXT NOT NULL, owner TEXT NOT NULL, size INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)'
+  'CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS logins(id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, u TEXT NOT NULL, ok INTEGER NOT NULL, ip TEXT)'
 ];
 let schemaDone = false, secretCache = null;
 
@@ -57,6 +58,11 @@ async function auth(req, env) {
   return u || null;
 }
 const DAY_MS = 86400000;
+const LOCK_WINDOW = 15 * 60000, LOCK_AFTER = 5;
+async function logLogin(env, u, ok, ip, t) {
+  await env.DB.prepare('INSERT INTO logins(t,u,ok,ip) VALUES(?,?,?,?)').bind(t, u, ok, ip).run();
+  if (Math.random() < 0.05) await env.DB.prepare('DELETE FROM logins WHERE t<?').bind(t - 90 * DAY_MS).run();
+}
 // A day is read-only for a user when: (1) someone else locked it, or
 // (2) the report was submitted and either it is someone else's, or its 24 hours have passed. Admins are never blocked.
 async function lockedFor(env, user, dp) {
@@ -152,9 +158,20 @@ export default {
         return json({ ok: true }, 200, { 'Set-Cookie': await makeCookie(env, id, req) });
       }
       if (p === '/api/login' && post) {
-        const b = await req.json(), id = String(b.user || '').toLowerCase().trim();
+        const b = await req.json(), id = String(b.user || '').toLowerCase().trim().slice(0, 30);
+        const now = Date.now(), ip = req.headers.get('CF-Connecting-IP') || '';
+        // 5 wrong passwords in 15 minutes lock that username for 15 minutes; a correct sign-in resets the count.
+        const lastOk = await env.DB.prepare('SELECT MAX(t) AS t FROM logins WHERE u=? AND ok=1').bind(id).first();
+        const since = Math.max(now - LOCK_WINDOW, (lastOk && lastOk.t) || 0);
+        const fails = (await env.DB.prepare('SELECT t FROM logins WHERE u=? AND ok=0 AND t>? ORDER BY t DESC LIMIT 5').bind(id, since).all()).results;
+        if (fails.length >= LOCK_AFTER) {
+          const mins = Math.max(1, Math.ceil((fails[0].t + LOCK_WINDOW - now) / 60000));
+          await logLogin(env, id, 2, ip, now);
+          return json({ error: 'Too many wrong passwords. Try again in ' + mins + ' minute' + (mins === 1 ? '' : 's') + '.' }, 429);
+        }
         const u = await env.DB.prepare('SELECT salt,hash FROM users WHERE id=?').bind(id).first();
         const ok = u && same(await hashPw(String(b.password || ''), u.salt), u.hash);
+        await logLogin(env, id, ok ? 1 : 0, ip, now);
         if (!ok) return json({ error: 'Wrong username or password' }, 401);
         return json({ ok: true }, 200, { 'Set-Cookie': await makeCookie(env, id, req) });
       }
@@ -223,6 +240,21 @@ export default {
         return json({ error: 'method' }, 405);
       }
 
+      if (p === '/api/logins') {
+        if (user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+        return json({ logins: (await env.DB.prepare('SELECT t,u,ok,ip FROM logins ORDER BY id DESC LIMIT 50').all()).results });
+      }
+      if (p === '/api/backup') {
+        if (user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+        const [d, us, md] = await env.DB.batch([
+          env.DB.prepare('SELECT path,data,v FROM docs ORDER BY path'),
+          env.DB.prepare('SELECT id,name,role FROM users ORDER BY id'),
+          env.DB.prepare('SELECT id,type,owner,size FROM media ORDER BY id')
+        ]);
+        const body = { app: 'daily-report', version: 1, at: Date.now(), note: 'Passwords are not included. Photos and videos are not included.',
+          docs: d.results.map(r => ({ path: r.path, v: r.v, data: JSON.parse(r.data) })), users: us.results, media: md.results };
+        return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="daily-report-backup-' + new Date().toISOString().slice(0, 10) + '.json"', 'X-Content-Type-Options': 'nosniff' } });
+      }
       if (p === '/api/instructions' && req.method === 'PUT') {
         if (user.role !== 'admin' && user.role !== 'manager') return json({ error: 'permission_denied' }, 403);
         const b = await req.json().catch(() => ({}));
