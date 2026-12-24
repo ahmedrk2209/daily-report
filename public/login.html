@@ -4,6 +4,16 @@
 <meta charset="utf-8">
 <title>Sign in - Daily Work Report</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0b1f3a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Daily Report">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png" type="image/png">
+<script>if('serviceWorker' in navigator)addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){})})</script>
+
 <style>
 :root{--bg:#e8ecf1;--sheet:#fff;--ink:#14202e;--muted:#5b6b7e;--rule:#c9d2dd;--red:#c62828;--accent:#1f5fbf}
 @media (prefers-color-scheme:dark){:root{--bg:#0e141c;--sheet:#161e29;--ink:#e8edf3;--muted:#93a1b3;--rule:#2c3a4b;--red:#ff6b6b;--accent:#6aa3ff}}
@@ -42,7 +52,7 @@ $('f').onsubmit=async ev=>{
     const body={user:$('u').value,password:$('p').value};
     if(setup)body.name=$('n').value||$('u').value;
     const r=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    if(r.ok){location.href='/';return}
+    if(r.ok){const nx=new URLSearchParams(location.search).get('next');location.href=(nx&&nx.charAt(0)==='/'&&nx.charAt(1)!=='/')?nx:'/';return}
     $('e').textContent=(await r.json()).error||'Could not sign in';
   }catch(x){$('e').textContent='Could not reach the server'}
 };

@@ -3,7 +3,7 @@
   const enc = encodeURIComponent;
   const api = async (url, opt) => {
     const r = await fetch(url, Object.assign({ credentials: 'same-origin' }, opt));
-    if (r.status === 401) { location.href = '/login.html'; throw new Error('auth'); }
+    if (r.status === 401) { location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search); throw new Error('auth'); }
     if (!r.ok) { const e = new Error('http ' + r.status); e.code = r.status === 403 ? 'permission_denied' : 'error'; throw e; }
     return r;
   };

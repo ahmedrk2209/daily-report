@@ -178,6 +178,23 @@ td.x{width:auto;text-align:right}
 #samples tbody tr:not(.grp) td.lbl{grid-column:1/-1}
 tbody tr:hover td:not(.lbl){background:none}
 }
+#waBtn{display:none;width:40px;height:40px;border-radius:50%;padding:0;align-items:center;justify-content:center}
+header #waBtn{background:#1f9d55;border:2px solid #fff;color:#fff}
+header #waBtn:hover{background:#25b765}
+#waModal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:60;padding:12px}
+#waModal .wabox{background:var(--sheet);color:var(--ink);border-radius:8px;border-top:4px solid var(--red);width:min(560px,100%);max-height:92vh;overflow:auto;padding:16px}
+#waModal h3{margin:0 0 10px;font-size:16px}
+#waModal .tabs{display:flex;gap:6px;margin-bottom:10px}
+#waModal .tabs button{font:inherit;font-weight:700;border:1px solid var(--rule);background:var(--fixed);color:var(--ink);border-radius:4px;padding:6px 16px;cursor:pointer}
+#waModal .tabs button[aria-pressed="true"]{background:#1f9d55;border-color:#1f9d55;color:#fff}
+#waModal .chat{background:#efeae2;border-radius:8px;padding:12px;max-height:46vh;overflow:auto}
+#waModal .bubble{background:#d9fdd3;color:#111b21;border-radius:8px 8px 8px 2px;padding:10px 12px;white-space:pre-wrap;word-break:break-word;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;direction:ltr;text-align:left}
+@media (prefers-color-scheme:dark){#waModal .chat{background:#0b141a}#waModal .bubble{background:#005c4b;color:#e9edef}}
+#waModal .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+#waModal .acts button{font:inherit;font-weight:700;border-radius:4px;padding:8px 14px;cursor:pointer;border:1px solid var(--rule);background:var(--sheet);color:var(--ink)}
+#waModal .acts button.go{background:#1f9d55;border-color:#1f9d55;color:#fff}
+#waModal .st{font-weight:700;color:var(--ok);font-size:13px}
+@media print{#waBtn,#waModal{display:none!important}}
 @media (max-width:640px){header{padding:16px}main{padding:14px 8px 60px}}
 @media print{header,#nav,.add,.addbar,td.x,th.x,.gl button,.pcard .del{display:none}body{background:#fff;color:#000}section{break-inside:avoid}}
 </style>
@@ -195,6 +212,7 @@ tbody tr:hover td:not(.lbl){background:none}
     <button id="handover" type="button" onclick="location.href='/summary.html'">Handover</button>
     <button id="printBtn" type="button" onclick="window.print()">Print</button>
     <button id="submitBtn" disabled>Submit report</button>
+    <button id="waBtn" type="button" title="Send on WhatsApp" aria-label="Send on WhatsApp"></button>
     <span id="st"></span>
     <span id="prog"></span>
   </div>
@@ -885,7 +903,7 @@ async function applyLock(){
     SECTIONS.forEach(renderSec);
     document.querySelectorAll('.pcard input').forEach(i=>{i.disabled=ro});
   }
-  updateInfoCells();updatePrintHead();
+  updateInfoCells();updatePrintHead();updateWaBtn();
 }
 async function submitReport(){
   const b=document.getElementById('submitBtn');
@@ -1081,6 +1099,102 @@ function renderInstrText(box,text){
     box.appendChild(d);
   });
 }
+// ---- WhatsApp summary of the submitted report
+const WA_ICON='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15L2 22l5.1-1.3A10 10 0 1 0 12 2z" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/><path d="M16.6 14.2c-.3-.1-1.6-.8-1.9-.9s-.5-.1-.7.1-.8.9-.9 1.1-.3.2-.6.1a6.6 6.6 0 0 1-3.2-2.8c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.5l-.8-1.9c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 2.8 2.8 0 0 0-.9 2c0 1.2.9 2.4 1 2.5s1.7 2.6 4.1 3.6c1.5.6 2 .7 2.8.6a2.4 2.4 0 0 0 1.6-1.1 2 2 0 0 0 .1-1.1c-.1-.2-.3-.2-.6-.4z" fill="#fff"/></svg>';
+function waTxt(v){return String(v==null?'':v).trim()}
+function waIcon(st){return st==='Done'||st==='Closed'?' \u2705':st==='In progress'?' \uD83D\uDD04':st?' \u23F3':''}
+function waText(kind){
+  const info=(rows.info||[])[0]||{},code=shiftCode(info.by),L=[];
+  const dd=new Date(curDate+'T12:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+  L.push('*التقرير اليومي | Daily Work Report*');
+  L.push('📅 '+dd+' · '+(curPeriod==='n'?'🌙 Night':'☀️ Day'));
+  L.push('👥 Group '+(info.by||'-')+(code?' · '+code:''));
+  if(submitState){
+    const w=new Date(submitState.at).toLocaleString('en-GB',{timeZone:'Africa/Cairo',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+    L.push('✍️ '+(submitState.name||'')+' · '+w);
+    if(submitState.pct)L.push('📊 Completion '+submitState.pct+'%');
+  }
+  L.push('');
+  const acts=(rows.action||[]).filter(r=>waTxt(r.action)),mnt=(rows.maintenance||[]).filter(r=>waTxt(r.work));
+  const fol=(rows.followup||[]).filter(r=>waTxt(r.item)&&r.status!=='Closed');
+  const cnt=a=>{const d=a.filter(r=>r.status==='Done').length,p=a.filter(r=>r.status==='In progress').length,o=a.length-d-p,x=[];if(d)x.push(d+' done');if(p)x.push(p+' in progress');if(o)x.push(o+' open');return a.length+(x.length?' ('+x.join(', ')+')':'')};
+  if(kind==='short'){
+    L.push('*Summary*');
+    L.push('• Action taken: '+cnt(acts));L.push('• Maintenance: '+cnt(mnt));L.push('• Open follow-ups: '+fol.length);
+  }else{
+    L.push('*Parameters*');
+    (rows.parameters||[]).forEach(r=>{
+      const v=waTxt(r.value);
+      L.push('• '+r.label+': '+(v===''?'-':v+(r.unit?' '+r.unit:''))+(r.label==='100-C1 SC'&&waTxt(r.notes)?' ('+waTxt(r.notes)+')':''));
+    });
+    L.push('');L.push('*Lab results*');
+    const lims=Object.assign({},LIMITS_FIXED,parseLimits(instr&&instr.text));
+    let lastG=null;
+    (rows.samples||[]).forEach(r=>{
+      const g=r.group||(r.gid?'Optional sample':''),key=r.gid||g;
+      if(key!==lastG){lastG=key;L.push('_'+g+'_')}
+      const vals=['r1','r2','r3'].map(k=>waTxt(r[k])).filter(Boolean).map(v=>{const n=numOf(v),l=lims[r.label];return v+((l&&n!==null&&!limOk(l,n))?' ⚠️':'')});
+      L.push(r.label+': '+(vals.length?vals.join(' | '):'-'));
+    });
+    L.push('');L.push('*Calculations*');
+    (rows.calculations||[]).forEach(r=>{const v=waTxt(r.value);L.push('• '+r.label+': '+(v===''?'-':v+(r.unit?' '+r.unit:'')))});
+    const lst=(title,a,f)=>{if(!a.length)return;L.push('');L.push('*'+title+' ('+a.length+')*');a.forEach((r,i)=>L.push((i+1)+'. '+f(r)+waIcon(r.status)))};
+    lst('Action taken',acts,r=>waTxt(r.action));
+    lst('Maintenance',mnt,r=>waTxt(r.work));
+    lst('Open follow-ups',fol,r=>waTxt(r.item));
+  }
+  L.push('');L.push('🔗 Full report');L.push(location.origin+'/?r='+current);
+  return L.join('\n');
+}
+function waHtml(t){
+  const e=t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return e.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,:;!?]|$)/gm,'$1<b>$2</b>').replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,:;!?]|$)/gm,'$1<i>$2</i>');
+}
+async function waSend(text){
+  if(navigator.share&&/Android|iPhone|iPad/i.test(navigator.userAgent)){
+    try{await navigator.share({text});return 'Shared.'}catch(e){if(e&&e.name==='AbortError')return ''}
+  }
+  const u='https://wa.me/?text='+encodeURIComponent(text);
+  if(u.length<=4000){window.open(u,'_blank','noopener');return 'WhatsApp opened. Choose the person or group.'}
+  try{await navigator.clipboard.writeText(text)}catch(e){}
+  window.open('https://wa.me/','_blank','noopener');
+  return 'The message is long, so it was copied. Paste it in WhatsApp.';
+}
+function openWa(){
+  if(document.getElementById('waModal'))return;
+  let kind='short';
+  const ov=document.createElement('div');ov.id='waModal';
+  const box=document.createElement('div');box.className='wabox';box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','Send the report on WhatsApp');
+  const h=document.createElement('h3');h.textContent='Send the report on WhatsApp';
+  const tabs=document.createElement('div');tabs.className='tabs';
+  const tS=document.createElement('button'),tF=document.createElement('button');
+  tS.type=tF.type='button';tS.textContent='Short';tF.textContent='Full';
+  tabs.append(tS,tF);
+  const chat=document.createElement('div');chat.className='chat';
+  const bub=document.createElement('div');bub.className='bubble';chat.appendChild(bub);
+  const acts=document.createElement('div');acts.className='acts';
+  const go=document.createElement('button');go.type='button';go.className='go';go.textContent='Send on WhatsApp';
+  const cp=document.createElement('button');cp.type='button';cp.textContent='Copy text';
+  const cl=document.createElement('button');cl.type='button';cl.textContent='Close';
+  const st=document.createElement('span');st.className='st';st.setAttribute('role','status');
+  acts.append(go,cp,cl,st);
+  const draw=()=>{
+    bub.innerHTML=waHtml(waText(kind));
+    tS.setAttribute('aria-pressed',String(kind==='short'));tF.setAttribute('aria-pressed',String(kind==='full'));st.textContent='';
+  };
+  tS.onclick=()=>{kind='short';draw()};tF.onclick=()=>{kind='full';draw()};
+  go.onclick=async()=>{st.textContent=await waSend(waText(kind))};
+  cp.onclick=async()=>{try{await navigator.clipboard.writeText(waText(kind));st.textContent='Copied.'}catch(e){st.textContent='Could not copy on this device.'}};
+  const close=()=>{ov.remove();document.removeEventListener('keydown',onKey)};
+  const onKey=e=>{if(e.key==='Escape')close()};
+  cl.onclick=close;ov.onclick=e=>{if(e.target===ov)close()};document.addEventListener('keydown',onKey);
+  box.append(h,tabs,chat,acts);ov.appendChild(box);document.body.appendChild(ov);
+  draw();go.focus();
+}
+function updateWaBtn(){
+  const b=document.getElementById('waBtn');if(!b)return;
+  b.style.display=(submitState&&((!!myId&&submitState.by===myId)||isAdmin))?'inline-flex':'none';
+}
 function buildNav(){
   const nav=document.createElement('nav');nav.id='nav';
   [['instructions','Instructions']].concat(SECTIONS.map(x=>[x.id,x.title.replace(/^\d+\.\s*/,'')])).concat([['photos','Photos & Videos'],['trends','Trends'],['export','Monthly Export'],['search','Search']]).forEach(([id,t])=>{
@@ -1096,8 +1210,9 @@ function buildNav(){
   }
 }
 build();buildInstructions();buildPhotos();buildTools();buildNav();
+{const wb=document.getElementById('waBtn');wb.innerHTML=WA_ICON;wb.onclick=openWa}
 fetch('/api/me').then(r=>r.ok?r.json():null).then(m=>{if(m){myRole=m.role;renderInstructions()}}).catch(()=>{});
-{const r0=defaultReport();load(r0.date,r0.period)}
+{const q=new URLSearchParams(location.search).get('r');const r0=(q&&/^\d{4}-\d{2}-\d{2}(-n)?$/.test(q))?parseKey(q):defaultReport();load(r0.date,r0.period)}
 (async()=>{
   try{
     const c=await claude.use('db');
