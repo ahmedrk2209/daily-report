@@ -180,7 +180,7 @@ export default {
       const user = await auth(req, env);
       if (!user) {
         if (p.startsWith('/api/') || p.startsWith('/uploads/') || p.startsWith('/_blob/')) return json({ error: 'auth' }, 401);
-        return Response.redirect(new URL('/login.html', url).toString(), 302);
+        return Response.redirect(new URL('/login.html?next=' + encodeURIComponent(url.pathname + url.search), url).toString(), 302);
       }
       if (p === '/' || p === '/index.html') return env.ASSETS.fetch(new Request(new URL('/index.html', url), { method: 'GET' }));
       if (p === '/api/me') return json(user);
