@@ -255,6 +255,27 @@ export default {
           docs: d.results.map(r => ({ path: r.path, v: r.v, data: JSON.parse(r.data) })), users: us.results, media: md.results };
         return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="daily-report-backup-' + new Date().toISOString().slice(0, 10) + '.json"', 'X-Content-Type-Options': 'nosniff' } });
       }
+      if (p === '/api/restore' && post) {
+        // Restores reports and settings from a backup file. The page sends it in small pieces.
+        if (user.role !== 'admin') return json({ error: 'permission_denied' }, 403);
+        const b = await req.json().catch(() => ({}));
+        const docs = Array.isArray(b.docs) ? b.docs : [], media = Array.isArray(b.media) ? b.media : [];
+        if (docs.length > 60 || media.length > 200) return json({ error: 'too many items in one request' }, 400);
+        const stmts = []; let nd = 0, nm = 0;
+        for (const d of docs) {
+          if (!d || !PATH_OK.test(String(d.path)) || String(d.path).length > 200 || !d.data || typeof d.data !== 'object' || Array.isArray(d.data)) continue;
+          const s = JSON.stringify(d.data);
+          if (s.length > 900000) continue;
+          stmts.push(env.DB.prepare(UPSERT).bind(String(d.path), s)); nd++;
+        }
+        for (const m of media) {
+          if (m && /^[a-f0-9]{24}$/.test(String(m.id)) && /^(image|video)\/[\w.+-]+$/.test(String(m.type)) && ID_OK.test(String(m.owner))) {
+            stmts.push(env.DB.prepare('INSERT OR IGNORE INTO media(id,type,owner,size) VALUES(?,?,?,?)').bind(String(m.id), String(m.type), String(m.owner), Math.max(0, +m.size || 0))); nm++;
+          }
+        }
+        if (stmts.length) await env.DB.batch(stmts);
+        return json({ ok: true, docs: nd, media: nm });
+      }
       if (p === '/api/instructions' && req.method === 'PUT') {
         if (user.role !== 'admin' && user.role !== 'manager') return json({ error: 'permission_denied' }, 403);
         const b = await req.json().catch(() => ({}));
@@ -324,7 +345,7 @@ export default {
             summary = await buildSummary(env, date, { group: rec.group, by: user.id, byName: user.name, at: rec.at, access: old ? (JSON.parse(old.data).access || []) : [] });
           }
           const when = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(rec.at));
-          const text = '\u2705 \u062A\u0645 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u062A\u0642\u0631\u064A\u0631 \u0627\u0644\u064A\u0648\u0645\u064A / Daily report submitted\n\uD83D\uDCC5 ' + date.slice(0, 10) + (period === 'n' ? ' \uD83C\uDF19 Night' : ' \u2600\uFE0F Day') +
+          const text = '\u2705 Daily report submitted\n\uD83D\uDCC5 ' + date.slice(0, 10) + (period === 'n' ? ' \uD83C\uDF19 Night' : ' \u2600\uFE0F Day') +
             '\n\uD83D\uDC65 Group: ' + (rec.group || '-') + '  |  Shift: ' + (rec.shift || '-') +
             '\n\uD83D\uDCCA Completion: ' + (pct ? pct + '%' : '-') +
             '\n\u270D\uFE0F By: ' + user.name + '\n\uD83D\uDD52 ' + when + ' (Cairo)\n' + url.origin;
